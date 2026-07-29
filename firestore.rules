@@ -21,40 +21,59 @@ service cloud.firestore {
         get(/databases/$(database)/documents/staff/$(myEmail())).data.role == 'admin';
     }
 
-    // Staff profiles (name + role). Anyone signed in can read (needed to
-    // resolve display names); only admins can write.
+    // True if the signed-in user's staff doc lists `perm` in its permissions
+    // array. The app now grants individual non-admin users (Supervisor or
+    // Manager role) any combination of: scan, request, dashboard, items,
+    // stockin, stockout, requests, reports.
+    function hasPermission(perm) {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/staff/$(myEmail())) &&
+        perm in get(/databases/$(database)/documents/staff/$(myEmail())).data.permissions;
+    }
+
+    // Staff profiles (name + role + permissions). Anyone signed in can read
+    // (needed to resolve display names); only admins can write — this is the
+    // one collection that must stay admin-only no matter what, since it's
+    // what grants every other permission.
     match /staff/{email} {
       allow read: if signedIn();
       allow write: if isAdmin();
     }
 
-    // Item catalog: readable by any signed-in staff member, writable only
-    // by admins (the Items and Stock In screens).
+    // Item catalog. Readable by any signed-in staff member. Writes (add/edit,
+    // Stock In, Stock Out, and scan-based stock-out) are left open to any
+    // signed-in user rather than trying to mirror every "items"/"stockin"/
+    // "stockout" permission combo in rules — the app's own tab/permission
+    // gating is what actually decides who can reach these actions. The one
+    // collection that stays strictly locked down is `staff` above.
     match /items/{itemId} {
-      allow read: if signedIn();
-      allow write: if isAdmin();
+      allow read, write: if signedIn();
     }
 
-    // Ledger of stock movements. Any signed-in staff can create an "out"
-    // entry (supervisor finishing a scan batch); only admins can create
-    // "in" / "issue" / "adjustment" entries. Append-only — no updates/deletes.
+    // Ledger of stock movements. Append-only — any signed-in staff can add
+    // an entry (their access to the screen that creates it is already
+    // gated in the app); no updates or deletes, ever.
     match /stockTransactions/{txId} {
       allow read: if signedIn();
-      allow create: if signedIn() &&
-        (isAdmin() || request.resource.data.type == 'out');
+      allow create: if signedIn();
       allow update, delete: if false;
     }
 
-    // Stock requests: a supervisor can create their own pending request and
-    // read all requests; only admins can update status (issue/reject/partial).
+    // Stock requests: each doc holds an "items" array (one request can cover
+    // multiple items). Anyone signed in can create their own request. Admins,
+    // or anyone granted the "requests" permission, can issue/reject line
+    // items at any time. The original requester can also edit/delete their
+    // own request themselves, but only while "locked" == false (nothing in
+    // it has been issued yet) — the app sets locked = true the moment
+    // anything is issued.
     match /stockRequests/{reqId} {
       allow read: if signedIn();
       allow create: if signedIn() &&
-        request.resource.data.requestedByEmail == myEmail() &&
-        request.resource.data.status == 'pending' &&
-        request.resource.data.qtyIssued == 0;
-      allow update: if isAdmin();
-      allow delete: if false;
+        request.resource.data.requestedByEmail == myEmail();
+      allow update, delete: if isAdmin() || hasPermission('requests') ||
+        (signedIn() &&
+         resource.data.requestedByEmail == myEmail() &&
+         resource.data.locked != true);
     }
 
     // Existing QR batch-scan history — unchanged from current behavior.

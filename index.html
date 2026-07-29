@@ -13,7 +13,7 @@
   import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js";
   import {
     getFirestore, collection, addDoc, getDocs, query, orderBy, limit, serverTimestamp,
-    doc, getDoc, setDoc, updateDoc, writeBatch, increment
+    doc, getDoc, setDoc, updateDoc, deleteDoc, writeBatch, increment
   } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-firestore.js";
   import {
     getAuth, setPersistence, browserSessionPersistence,
@@ -34,7 +34,7 @@
   window.db = getFirestore(firebaseApp);
   window.firestoreFns = {
     collection, addDoc, getDocs, query, orderBy, limit, serverTimestamp,
-    doc, getDoc, setDoc, updateDoc, writeBatch, increment
+    doc, getDoc, setDoc, updateDoc, deleteDoc, writeBatch, increment
   };
 
   const auth = getAuth(firebaseApp);
@@ -45,20 +45,21 @@
     signIn: (email, password) => signInWithEmailAndPassword(auth, email, password),
     signOut: () => signOut(auth),
     getStaffProfile: async (email) => {
+      const normalizeRole = (role) => (role === "admin" || role === "manager") ? role : "supervisor";
       try {
         const snap = await getDoc(doc(window.db, "staff", email));
         if (snap.exists()) {
           const d = snap.data();
           return {
             name: d.name || email,
-            role: d.role === "admin" ? "admin" : "supervisor",
-            permissions: Array.isArray(d.permissions) ? d.permissions : ["scan", "request"]
+            role: normalizeRole(d.role),
+            permissions: Array.isArray(d.permissions) ? d.permissions : ["scan"]
           };
         }
-        return { name: email, role: "supervisor", permissions: ["scan", "request"] };
+        return { name: email, role: "supervisor", permissions: ["scan"] };
       } catch (err) {
         console.error("Failed to load staff profile:", err);
-        return { name: email, role: "supervisor", permissions: ["scan", "request"] };
+        return { name: email, role: "supervisor", permissions: ["scan"] };
       }
     },
     // Creates a new Auth login on a throwaway secondary Firebase app instance,
@@ -255,6 +256,8 @@
     font-size: 14px; font-family: inherit; background: #fff;
   }
   .form-msg { font-size: 12px; color: #E74C3C; margin-top: 8px; min-height: 14px; }
+  .perm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; padding-top: 4px; }
+  .perm-grid label { display: flex; align-items: center; gap: 5px; font-size: 13px; color: #2C3E50; }
   .status-pill {
     font-size: 11px; font-weight: 700; color: #fff; padding: 3px 9px; border-radius: 20px;
     text-transform: capitalize; flex-shrink: 0;
@@ -265,6 +268,53 @@
     padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; white-space: nowrap;
   }
   .filter-chip.active { background: #2C3E50; color: #fff; border-color: #2C3E50; }
+
+  .hamburger-btn {
+    display: none; background: transparent; border: 1px solid #7F8C8D; color: #ECF0F1;
+    font-size: 16px; line-height: 1; padding: 6px 10px; border-radius: 6px; cursor: pointer; flex-shrink: 0;
+  }
+  .user-avatar-btn {
+    width: 32px; height: 32px; border-radius: 50%; background: #16A085; color: #fff;
+    border: none; font-size: 14px; font-weight: 700; cursor: pointer; display: flex;
+    align-items: center; justify-content: center; flex-shrink: 0; padding: 0;
+  }
+  .user-menu-dropdown {
+    position: absolute; top: calc(100% + 8px); right: 0; background: #fff; color: #2C3E50;
+    border-radius: 10px; box-shadow: 0 4px 16px rgba(0,0,0,0.25); padding: 12px; min-width: 200px;
+    z-index: 120;
+  }
+  .user-menu-name { font-size: 14px; font-weight: 700; }
+  .user-menu-email { font-size: 12px; color: #7F8C8D; margin-bottom: 8px; word-break: break-all; }
+  .user-menu-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .user-menu-signout {
+    width: 100%; background: #E74C3C; color: #fff; border: none; border-radius: 8px;
+    padding: 8px 12px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .nav-drawer-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 150; }
+  .nav-drawer {
+    position: fixed; top: 0; left: 0; bottom: 0; width: 78%; max-width: 300px; background: #2C3E50;
+    z-index: 151; transform: translateX(-100%); transition: transform 0.2s ease;
+    display: flex; flex-direction: column; box-shadow: 2px 0 12px rgba(0,0,0,0.3);
+  }
+  .nav-drawer.open { transform: translateX(0); }
+  .nav-drawer-header {
+    display: flex; align-items: center; gap: 10px; padding: 14px 16px;
+    border-bottom: 1px solid rgba(255,255,255,0.12); flex-shrink: 0;
+  }
+  .nav-drawer-header img { width: 32px; height: 32px; border-radius: 8px; }
+  .nav-drawer-header span { color: #ECF0F1; font-weight: 700; flex: 1; }
+  .nav-drawer-close { background: none; border: none; color: #ECF0F1; font-size: 22px; cursor: pointer; padding: 0 4px; line-height: 1; }
+  .nav-drawer-list { padding: 8px; overflow-y: auto; }
+  .drawer-btn {
+    display: block; width: 100%; text-align: left; background: transparent; border: none;
+    color: #ECF0F1; font-size: 15px; font-weight: 600; padding: 12px 10px; border-radius: 8px;
+  }
+  .drawer-btn.active { background: #16A085; color: #fff; }
+
+  @media (max-width: 719px) {
+    .tabbar { display: none; }
+    .hamburger-btn { display: inline-block; }
+  }
   #tab-dashboard { max-width: 1100px; }
   .dash-chart-box {
     background: #fff; border: 1px solid #D5DBDB; border-radius: 10px; padding: 12px; margin-bottom: 16px;
@@ -301,14 +351,43 @@
 
 <div class="topbar">
   <div class="brand">
+    <button id="menuToggleBtn" class="hamburger-btn" aria-label="Open menu">&#9776;</button>
     <img src="logo.jpg" alt="Logo" class="logo">
     <h1>Laundroplus Stock Scanner</h1>
   </div>
-  <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
-    <button id="lockBtn" style="background:transparent; color:#ECF0F1; border:1px solid #7F8C8D; font-size:12px; font-weight:600; padding:4px 10px; border-radius:6px;">Lock</button>
-    <span class="badge" id="roleBadge" style="background:#95A5A6;">role: ?</span>
-    <span class="badge" id="lowStockBadge" style="background:#E74C3C; display:none;">0 low stock</span>
+  <div style="display:flex; align-items:center; gap:8px; flex-shrink:0; position:relative;">
     <span class="badge" id="itemCount">0 items</span>
+    <button id="userMenuToggle" class="user-avatar-btn" aria-label="Account menu">
+      <span id="userAvatarInitial">?</span>
+    </button>
+    <div id="userMenuDropdown" class="user-menu-dropdown" style="display:none;">
+      <div class="user-menu-name" id="userMenuName">&mdash;</div>
+      <div class="user-menu-email" id="userMenuEmail">&mdash;</div>
+      <div class="user-menu-badges">
+        <span class="badge" id="roleBadge" style="background:#95A5A6;">role: ?</span>
+        <span class="badge" id="lowStockBadge" style="background:#E74C3C; display:none;">0 low stock</span>
+      </div>
+      <button id="lockBtn" class="user-menu-signout">Sign out</button>
+    </div>
+  </div>
+</div>
+
+<div id="navDrawerOverlay" class="nav-drawer-overlay" style="display:none;"></div>
+<div id="navDrawer" class="nav-drawer">
+  <div class="nav-drawer-header">
+    <img src="logo.jpg" alt="Logo">
+    <span>Menu</span>
+    <button id="navDrawerClose" class="nav-drawer-close" aria-label="Close menu">&times;</button>
+  </div>
+  <div class="nav-drawer-list">
+    <button class="tab-btn drawer-btn" data-tab="scan" data-roles="admin,supervisor">Scan</button>
+    <button class="tab-btn drawer-btn" data-tab="dashboard" data-roles="admin">Dashboard</button>
+    <button class="tab-btn drawer-btn" data-tab="items" data-roles="admin">Items</button>
+    <button class="tab-btn drawer-btn" data-tab="stockin" data-roles="admin">Stock In</button>
+    <button class="tab-btn drawer-btn" data-tab="stockout" data-roles="admin">Stock Out</button>
+    <button class="tab-btn drawer-btn" data-tab="requests" data-roles="admin">Requests</button>
+    <button class="tab-btn drawer-btn" data-tab="reports" data-roles="admin">Reports</button>
+    <button class="tab-btn drawer-btn" data-tab="staff" data-roles="admin">Staff</button>
   </div>
 </div>
 
@@ -317,9 +396,8 @@
   <button class="tab-btn" data-tab="dashboard" data-roles="admin">Dashboard</button>
   <button class="tab-btn" data-tab="items" data-roles="admin">Items</button>
   <button class="tab-btn" data-tab="stockin" data-roles="admin">Stock In</button>
+  <button class="tab-btn" data-tab="stockout" data-roles="admin">Stock Out</button>
   <button class="tab-btn" data-tab="requests" data-roles="admin">Requests</button>
-  <button class="tab-btn" data-tab="newrequest" data-roles="admin,supervisor">Request Stock</button>
-  <button class="tab-btn" data-tab="myrequests" data-roles="admin,supervisor">My Requests</button>
   <button class="tab-btn" data-tab="reports" data-roles="admin">Reports</button>
   <button class="tab-btn" data-tab="staff" data-roles="admin">Staff</button>
 </div>
@@ -457,6 +535,21 @@
   </div>
 </div>
 
+<div id="tab-stockout" class="tab-panel">
+  <div class="panel-wrap">
+    <div class="panel-header">Stock Out</div>
+    <div class="form-card">
+      <div class="form-row"><label>Item</label><select id="stockOutItemSelect"><option value="" disabled selected>Select item</option></select></div>
+      <div class="form-row"><label>Quantity</label><input type="number" id="stockOutQtyInput" min="1" placeholder="0"></div>
+      <div class="form-row"><label>Reason (optional)</label><input type="text" id="stockOutNoteInput" placeholder="Damage, waste, internal use, etc."></div>
+      <button class="btn-danger" id="stockOutSubmitBtn" style="width:100%;">Remove stock</button>
+      <div id="stockOutMsg" class="form-msg"></div>
+    </div>
+    <div class="list-header">Recent stock out</div>
+    <div id="stockOutRecent"></div>
+  </div>
+</div>
+
 <div id="tab-requests" class="tab-panel">
   <div class="panel-wrap">
     <div class="panel-header">Stock Requests</div>
@@ -471,35 +564,6 @@
   </div>
 </div>
 
-<div id="tab-newrequest" class="tab-panel">
-  <div class="panel-wrap">
-    <div class="panel-header">Request Stock</div>
-    <div class="form-card">
-      <div class="form-row"><label>Item</label><select id="reqItemSelect"><option value="" disabled selected>Select item</option></select></div>
-      <div class="form-row"><label>Quantity</label><input type="number" id="reqQtyInput" min="1" placeholder="0"></div>
-      <div class="form-row"><label>Location</label>
-        <select id="reqLocationSelect">
-          <option value="" disabled selected>Select location</option>
-          <option value="Angsana">Angsana</option>
-          <option value="Washing plant">Washing plant</option>
-          <option value="Wardplace">Wardplace</option>
-          <option value="Trizen">Trizen</option>
-          <option value="PickMe">PickMe</option>
-        </select>
-      </div>
-      <div class="form-row"><label>Note (optional)</label><input type="text" id="reqNoteInput"></div>
-      <button class="btn-primary" id="reqSubmitBtn" style="width:100%;">Submit request</button>
-      <div id="reqMsg" class="form-msg"></div>
-    </div>
-  </div>
-</div>
-
-<div id="tab-myrequests" class="tab-panel">
-  <div class="panel-wrap">
-    <div class="panel-header">My Requests</div>
-    <div id="myRequestsList"></div>
-  </div>
-</div>
 
 <div id="tab-reports" class="tab-panel">
   <div class="panel-wrap">
@@ -533,14 +597,12 @@
       <div class="form-row"><label>Role</label>
         <select id="newStaffRoleSelect">
           <option value="supervisor" selected>Supervisor</option>
+          <option value="manager">Manager</option>
           <option value="admin">Admin</option>
         </select>
       </div>
-      <div class="form-row"><label>Permissions (for Supervisor role)</label>
-        <div style="display:flex; gap:14px; padding-top:4px;">
-          <label style="display:flex; align-items:center; gap:5px; font-size:13px; color:#2C3E50;"><input type="checkbox" id="newStaffPermScan" checked> Scan</label>
-          <label style="display:flex; align-items:center; gap:5px; font-size:13px; color:#2C3E50;"><input type="checkbox" id="newStaffPermRequest" checked> Request Stock</label>
-        </div>
+      <div class="form-row"><label>Permissions (for Supervisor/Manager role)</label>
+        <div class="perm-grid" id="newStaffPermGrid"></div>
       </div>
       <button class="btn-primary" id="newStaffSubmitBtn" style="width:100%;">Create user</button>
       <div id="newStaffMsg" class="form-msg"></div>
@@ -600,7 +662,7 @@ const BATCHES_KEY = "lpScannerBatches";
 const LAST_LOCATION_KEY = "lpScannerLastLocation";
 const LAST_USER_KEY = "lpScannerLastUser";
 
-window.currentUser = { email: null, name: null, role: "supervisor", permissions: ["scan", "request"] };
+window.currentUser = { email: null, name: null, role: "supervisor", permissions: ["scan"] };
 let itemsCache = [];
 let itemsById = {};
 let itemsByCode = {};
@@ -680,9 +742,8 @@ const TAB_LOADERS = {
   dashboard: renderDashboardTab,
   items: renderItemsTab,
   stockin: renderStockInTab,
+  stockout: renderStockOutTab,
   requests: renderRequestsTab,
-  newrequest: renderNewRequestTab,
-  myrequests: renderMyRequestsTab,
   reports: renderReportsTab,
   staff: renderStaffTab
 };
@@ -699,17 +760,37 @@ function showTab(name) {
   if (TAB_LOADERS[name]) TAB_LOADERS[name]();
 }
 
-const TAB_PERMISSION = { scan: "scan", newrequest: "request", myrequests: "request" };
+// Maps each tab to the permission that unlocks it for non-admins.
+// "staff" (Manage Users) deliberately has no entry here — it's always
+// admin-only, never grantable, since it controls roles/permissions themselves.
+const TAB_PERMISSION = {
+  scan: "scan", dashboard: "dashboard", items: "items", stockin: "stockin",
+  stockout: "stockout", requests: "requests", reports: "reports"
+};
+
+const ALL_PERMISSIONS = [
+  { key: "scan", label: "Scan" },
+  { key: "dashboard", label: "Dashboard" },
+  { key: "items", label: "Items" },
+  { key: "stockin", label: "Stock In" },
+  { key: "stockout", label: "Stock Out" },
+  { key: "requests", label: "Manage Requests" },
+  { key: "reports", label: "Reports" }
+];
+
+function permCheckboxesHtml(email, perms) {
+  return ALL_PERMISSIONS.map(p => `<label><input type="checkbox" class="staff-perm-check" data-email="${escapeHtml(email)}" data-perm="${p.key}" ${perms.includes(p.key) ? "checked" : ""}> ${p.label}</label>`).join("");
+}
+
+function canAccess(perm) {
+  return window.currentUser.role === "admin" || (window.currentUser.permissions || []).includes(perm);
+}
 
 function applyRoleVisibility() {
   const role = window.currentUser.role;
-  const perms = window.currentUser.permissions || [];
   document.querySelectorAll(".tab-btn").forEach(btn => {
-    const roles = btn.dataset.roles.split(",");
-    let visible = roles.includes(role);
-    if (visible && role !== "admin" && TAB_PERMISSION[btn.dataset.tab]) {
-      visible = perms.includes(TAB_PERMISSION[btn.dataset.tab]);
-    }
+    const tab = btn.dataset.tab;
+    const visible = role === "admin" ? true : (tab === "staff" ? false : canAccess(TAB_PERMISSION[tab]));
     btn.style.display = visible ? "" : "none";
   });
   const activeBtn = document.querySelector(".tab-btn.active");
@@ -719,11 +800,24 @@ function applyRoleVisibility() {
   }
 }
 
-document.getElementById("tabBar").addEventListener("click", e => {
+document.addEventListener("click", e => {
   const btn = e.target.closest(".tab-btn");
   if (!btn || btn.style.display === "none") return;
   showTab(btn.dataset.tab);
+  closeNavDrawer();
 });
+
+function openNavDrawer() {
+  document.getElementById("navDrawerOverlay").style.display = "block";
+  document.getElementById("navDrawer").classList.add("open");
+}
+function closeNavDrawer() {
+  document.getElementById("navDrawerOverlay").style.display = "none";
+  document.getElementById("navDrawer").classList.remove("open");
+}
+document.getElementById("menuToggleBtn").addEventListener("click", openNavDrawer);
+document.getElementById("navDrawerClose").addEventListener("click", closeNavDrawer);
+document.getElementById("navDrawerOverlay").addEventListener("click", closeNavDrawer);
 
 function statusBadge(status) {
   const map = { pending: "#F39C12", partial: "#2980B9", issued: "#16A085", rejected: "#E74C3C" };
@@ -753,6 +847,10 @@ function isLowStock(it) {
 function updateLowStockBadge() {
   const badge = document.getElementById("lowStockBadge");
   if (!badge) return;
+  if (window.currentUser.role !== "admin") {
+    badge.style.display = "none";
+    return;
+  }
   const count = itemsCache.filter(isLowStock).length;
   if (count > 0) {
     badge.textContent = count + " low stock";
@@ -820,7 +918,7 @@ document.getElementById("itemsTableWrap").addEventListener("click", e => {
 });
 
 document.getElementById("itemSaveBtn").addEventListener("click", async () => {
-  if (window.currentUser.role !== "admin") return;
+  if (!canAccess("items")) return;
   const id = document.getElementById("itemEditId").value;
   const name = document.getElementById("itemNameInput").value.trim();
   const unit = document.getElementById("itemUnitInput").value.trim();
@@ -889,7 +987,7 @@ async function renderStockInRecent() {
 }
 
 document.getElementById("stockInSubmitBtn").addEventListener("click", async () => {
-  if (window.currentUser.role !== "admin") return;
+  if (!canAccess("stockin")) return;
   const itemId = document.getElementById("stockInItemSelect").value;
   const qty = Number(document.getElementById("stockInQtyInput").value);
   const note = document.getElementById("stockInNoteInput").value.trim();
@@ -913,6 +1011,57 @@ document.getElementById("stockInSubmitBtn").addEventListener("click", async () =
     await loadItems();
     populateItemSelect(document.getElementById("stockInItemSelect"));
     await renderStockInRecent();
+  } catch (err) {
+    msg.textContent = "Failed: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// ---------- Stock Out (manual) ----------
+async function renderStockOutTab() {
+  await loadItems();
+  populateItemSelect(document.getElementById("stockOutItemSelect"));
+  await renderStockOutRecent();
+}
+
+async function renderStockOutRecent() {
+  const wrap = document.getElementById("stockOutRecent");
+  wrap.innerHTML = '<div class="empty-state">Loading&hellip;</div>';
+  const txs = (await loadTransactions()).filter(t => t.type === "out" && !t.requestId).slice(0, 20);
+  wrap.innerHTML = txs.length ? txs.map(t => `<div class="ticket">
+    <div><div class="code">${escapeHtml(t.itemName)}</div><div class="meta">${escapeHtml(t.note || "")}${t.note ? " &middot; " : ""}${escapeHtml(t.userName || t.userEmail || "")} &middot; ${fmtTimestamp(t.timestamp)}</div></div>
+    <div class="qty qty-out">-${t.qty}</div>
+  </div>`).join("") : '<div class="empty-state">No manual stock-out entries yet</div>';
+}
+
+document.getElementById("stockOutSubmitBtn").addEventListener("click", async () => {
+  if (!canAccess("stockout")) return;
+  const itemId = document.getElementById("stockOutItemSelect").value;
+  const qty = Number(document.getElementById("stockOutQtyInput").value);
+  const note = document.getElementById("stockOutNoteInput").value.trim();
+  const msg = document.getElementById("stockOutMsg");
+  if (!itemId || !qty || qty <= 0) { msg.textContent = "Select an item and enter a quantity"; return; }
+  const btn = document.getElementById("stockOutSubmitBtn");
+  btn.disabled = true;
+  msg.textContent = "";
+  try {
+    await loadItems();
+    const item = itemsById[itemId];
+    if (!item || (item.qty || 0) < qty) { msg.textContent = `Insufficient stock (available: ${item ? item.qty : 0})`; btn.disabled = false; return; }
+    const { doc, collection, addDoc, updateDoc, increment, serverTimestamp } = window.firestoreFns;
+    await updateDoc(doc(window.db, "items", itemId), { qty: increment(-qty), updatedAt: serverTimestamp() });
+    await addDoc(collection(window.db, "stockTransactions"), {
+      itemId, itemName: item.name, type: "out", qty, location: null,
+      userEmail: window.currentUser.email, userName: window.currentUser.name,
+      note: note || null, requestId: null, timestamp: serverTimestamp()
+    });
+    document.getElementById("stockOutQtyInput").value = "";
+    document.getElementById("stockOutNoteInput").value = "";
+    msg.textContent = "Stock removed";
+    await loadItems();
+    populateItemSelect(document.getElementById("stockOutItemSelect"));
+    await renderStockOutRecent();
   } catch (err) {
     msg.textContent = "Failed: " + err.message;
   } finally {
@@ -949,7 +1098,7 @@ async function renderDashboardTab() {
   document.getElementById("dashTotalItems").textContent = itemsCache.length;
   document.getElementById("dashTotalQty").textContent = itemsCache.reduce((s, it) => s + (it.qty || 0), 0);
   document.getElementById("dashLowStock").textContent = itemsCache.filter(isLowStock).length;
-  document.getElementById("dashPendingReq").textContent = requests.filter(r => r.status === "pending").length;
+  document.getElementById("dashPendingReq").textContent = requests.filter(r => computeRequestStatus(r.items) === "pending").length;
 
   renderDashStockChart();
   renderDashRequestsChart(requests);
@@ -990,7 +1139,7 @@ function renderDashRequestsChart(requests) {
     data: {
       labels: statuses.map(s => s[0].toUpperCase() + s.slice(1)),
       datasets: [{
-        data: statuses.map(s => requests.filter(r => r.status === s).length),
+        data: statuses.map(s => requests.filter(r => computeRequestStatus(r.items) === s).length),
         backgroundColor: statuses.map(s => colorMap[s])
       }]
     },
@@ -1044,20 +1193,44 @@ function renderDashMovementChart(transactions) {
 let requestsCache = [];
 let requestsFilter = "pending";
 let activeRequestId = null;
+let activeLineIndex = null;
 
-function requestCardHtml(r, showActions) {
-  return `<div class="ticket" style="flex-direction:column; align-items:stretch; gap:6px;" data-request-id="${escapeHtml(r.id)}">
-    <div style="display:flex; justify-content:space-between; align-items:center;">
-      <div class="code">${escapeHtml(r.itemName)}</div>
-      ${statusBadge(r.status)}
+function computeRequestStatus(items) {
+  if (!items || !items.length) return "pending";
+  if (items.every(it => it.status === "rejected")) return "rejected";
+  if (items.every(it => it.status === "issued" || it.status === "rejected")) return "issued";
+  if (items.some(it => it.status === "partial" || it.status === "issued")) return "partial";
+  return "pending";
+}
+
+function requestLineHtml(r, line, idx, showActions) {
+  return `<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-top:1px solid #ECF0F1; gap:8px;">
+    <div>
+      <div style="font-weight:600; font-size:13px; color:#2C3E50;">${escapeHtml(line.itemName)}</div>
+      <div class="meta">Requested ${line.qtyRequested} &middot; Issued ${line.qtyIssued || 0}</div>
+      ${line.status === "rejected" && line.rejectReason ? `<div class="meta">Rejected: ${escapeHtml(line.rejectReason)}</div>` : ""}
     </div>
-    <div class="meta">Requested ${r.qtyRequested} &middot; Issued ${r.qtyIssued || 0} &middot; by ${escapeHtml(r.requestedByName || r.requestedByEmail || "")}${r.location ? " &middot; " + escapeHtml(r.location) : ""}</div>
+    <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+      ${statusBadge(line.status)}
+      ${(showActions && (line.status === "pending" || line.status === "partial")) ? `
+      <button class="qty-btn" data-action="issue-line" data-request-id="${escapeHtml(r.id)}" data-line-index="${idx}" title="Issue">&#10003;</button>
+      <button class="qty-btn qty-remove" data-action="reject-line" data-request-id="${escapeHtml(r.id)}" data-line-index="${idx}" title="Reject">&times;</button>
+      ` : ""}
+    </div>
+  </div>`;
+}
+
+function requestCardHtml(r, opts) {
+  opts = opts || {};
+  const overall = computeRequestStatus(r.items);
+  return `<div class="ticket" style="flex-direction:column; align-items:stretch; gap:4px;" data-request-id="${escapeHtml(r.id)}">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <div class="code">${escapeHtml(r.requestedByName || r.requestedByEmail || "")}</div>
+      ${statusBadge(overall)}
+    </div>
+    <div class="meta">${r.location ? escapeHtml(r.location) + " &middot; " : ""}${fmtTimestamp(r.createdAt)}</div>
     ${r.note ? `<div class="meta">Note: ${escapeHtml(r.note)}</div>` : ""}
-    ${(showActions && (r.status === "pending" || r.status === "partial")) ? `
-    <div style="display:flex; gap:8px;">
-      <button class="btn-primary" style="flex:1;" data-action="issue-request" data-request-id="${escapeHtml(r.id)}">Issue</button>
-      <button class="btn-danger" data-action="reject-request" data-request-id="${escapeHtml(r.id)}">Reject</button>
-    </div>` : ""}
+    ${(r.items || []).map((line, idx) => requestLineHtml(r, line, idx, opts.showAdminActions)).join("")}
   </div>`;
 }
 
@@ -1071,8 +1244,8 @@ async function renderRequestsTab() {
 
 function renderFilteredRequests() {
   const list = document.getElementById("requestsList");
-  const filtered = requestsFilter === "all" ? requestsCache : requestsCache.filter(r => r.status === requestsFilter);
-  list.innerHTML = filtered.length ? filtered.map(r => requestCardHtml(r, true)).join("") : '<div class="empty-state">No requests here</div>';
+  const filtered = requestsFilter === "all" ? requestsCache : requestsCache.filter(r => computeRequestStatus(r.items) === requestsFilter);
+  list.innerHTML = filtered.length ? filtered.map(r => requestCardHtml(r, { showAdminActions: canAccess("requests") })).join("") : '<div class="empty-state">No requests here</div>';
 }
 
 document.getElementById("reqFilterRow").addEventListener("click", e => {
@@ -1084,20 +1257,23 @@ document.getElementById("reqFilterRow").addEventListener("click", e => {
 });
 
 document.getElementById("requestsList").addEventListener("click", e => {
-  const issueBtn = e.target.closest('[data-action="issue-request"]');
-  const rejectBtn = e.target.closest('[data-action="reject-request"]');
-  if (issueBtn) openIssueModal(issueBtn.dataset.requestId);
-  else if (rejectBtn) openRejectModal(rejectBtn.dataset.requestId);
+  const issueBtn = e.target.closest('[data-action="issue-line"]');
+  const rejectBtn = e.target.closest('[data-action="reject-line"]');
+  if (issueBtn) openIssueModal(issueBtn.dataset.requestId, Number(issueBtn.dataset.lineIndex));
+  else if (rejectBtn) openRejectModal(rejectBtn.dataset.requestId, Number(rejectBtn.dataset.lineIndex));
 });
 
-function openIssueModal(id) {
-  if (window.currentUser.role !== "admin") return;
+function openIssueModal(id, lineIndex) {
+  if (!canAccess("requests")) return;
   const r = requestsCache.find(x => x.id === id);
   if (!r) return;
+  const line = r.items[lineIndex];
+  if (!line) return;
   activeRequestId = id;
-  const remaining = r.qtyRequested - (r.qtyIssued || 0);
-  const item = itemsById[r.itemId];
-  document.getElementById("issueContext").textContent = `${r.itemName} — remaining ${remaining}, current stock ${item ? item.qty : "?"}`;
+  activeLineIndex = lineIndex;
+  const remaining = line.qtyRequested - (line.qtyIssued || 0);
+  const item = itemsById[line.itemId];
+  document.getElementById("issueContext").textContent = `${line.itemName} — remaining ${remaining}, current stock ${item ? item.qty : "?"}`;
   document.getElementById("issueQtyInput").value = remaining;
   document.getElementById("issueMsg").textContent = "";
   document.getElementById("issueScanWrap").style.display = "none";
@@ -1112,29 +1288,32 @@ document.getElementById("issueCancelBtn").addEventListener("click", () => {
 });
 
 async function performIssue() {
-  if (window.currentUser.role !== "admin") return;
+  if (!canAccess("requests")) return;
   const r = requestsCache.find(x => x.id === activeRequestId);
   if (!r) return;
+  const line = r.items[activeLineIndex];
+  if (!line) return;
   const qty = Number(document.getElementById("issueQtyInput").value);
   const msg = document.getElementById("issueMsg");
-  const remaining = r.qtyRequested - (r.qtyIssued || 0);
+  const remaining = line.qtyRequested - (line.qtyIssued || 0);
   if (!qty || qty <= 0) { msg.textContent = "Enter a valid quantity"; return; }
   if (qty > remaining) { msg.textContent = `Cannot issue more than remaining (${remaining})`; return; }
   const btn = document.getElementById("issueConfirmBtn");
   btn.disabled = true;
   try {
     await loadItems();
-    const item = itemsById[r.itemId];
+    const item = itemsById[line.itemId];
     if (!item || (item.qty || 0) < qty) { msg.textContent = `Insufficient stock (available: ${item ? item.qty : 0})`; btn.disabled = false; return; }
     const { doc, collection, writeBatch, increment, serverTimestamp } = window.firestoreFns;
-    const newIssued = (r.qtyIssued || 0) + qty;
-    const newStatus = newIssued >= r.qtyRequested ? "issued" : "partial";
+    const newIssued = (line.qtyIssued || 0) + qty;
+    const newLineStatus = newIssued >= line.qtyRequested ? "issued" : "partial";
+    const newItems = r.items.map((ln, i) => i === activeLineIndex ? { ...ln, qtyIssued: newIssued, status: newLineStatus } : ln);
     const wb = writeBatch(window.db);
-    wb.update(doc(window.db, "items", r.itemId), { qty: increment(-qty), updatedAt: serverTimestamp() });
-    wb.update(doc(window.db, "stockRequests", r.id), { qtyIssued: newIssued, status: newStatus, updatedAt: serverTimestamp(), issuedByEmail: window.currentUser.email });
+    wb.update(doc(window.db, "items", line.itemId), { qty: increment(-qty), updatedAt: serverTimestamp() });
+    wb.update(doc(window.db, "stockRequests", r.id), { items: newItems, updatedAt: serverTimestamp(), issuedByEmail: window.currentUser.email, locked: true });
     const txRef = doc(collection(window.db, "stockTransactions"));
     wb.set(txRef, {
-      itemId: r.itemId, itemName: r.itemName, type: "issue", qty, location: r.location || null,
+      itemId: line.itemId, itemName: line.itemName, type: "issue", qty, location: r.location || null,
       userEmail: window.currentUser.email, userName: window.currentUser.name,
       note: r.note || null, requestId: r.id, timestamp: serverTimestamp()
     });
@@ -1228,7 +1407,9 @@ async function handleIssueScanCode(code) {
   const r = requestsCache.find(x => x.id === activeRequestId);
   const status = document.getElementById("issueScanStatus");
   if (!r) return;
-  const item = itemsById[r.itemId];
+  const line = r.items[activeLineIndex];
+  if (!line) return;
+  const item = itemsById[line.itemId];
   if (!item || !item.code || item.code !== code) {
     status.textContent = `Scanned "${code}" doesn't match this item — try again`;
     return;
@@ -1238,9 +1419,10 @@ async function handleIssueScanCode(code) {
   await performIssue();
 }
 
-function openRejectModal(id) {
-  if (window.currentUser.role !== "admin") return;
+function openRejectModal(id, lineIndex) {
+  if (!canAccess("requests")) return;
   activeRequestId = id;
+  activeLineIndex = lineIndex;
   document.getElementById("rejectReasonInput").value = "";
   document.getElementById("rejectMsg").textContent = "";
   document.getElementById("rejectModal").style.display = "flex";
@@ -1251,67 +1433,23 @@ document.getElementById("rejectCancelBtn").addEventListener("click", () => {
 });
 
 document.getElementById("rejectConfirmBtn").addEventListener("click", async () => {
-  if (window.currentUser.role !== "admin") return;
+  if (!canAccess("requests")) return;
   const r = requestsCache.find(x => x.id === activeRequestId);
   if (!r) return;
+  const line = r.items[activeLineIndex];
+  if (!line) return;
   const reason = document.getElementById("rejectReasonInput").value.trim();
   const msg = document.getElementById("rejectMsg");
   try {
     const { doc, updateDoc, serverTimestamp } = window.firestoreFns;
-    await updateDoc(doc(window.db, "stockRequests", r.id), {
-      status: "rejected", updatedAt: serverTimestamp(),
-      note: reason ? `${r.note ? r.note + " | " : ""}Rejected: ${reason}` : (r.note || null)
-    });
+    const newItems = r.items.map((ln, i) => i === activeLineIndex ? { ...ln, status: "rejected", rejectReason: reason || null } : ln);
+    await updateDoc(doc(window.db, "stockRequests", r.id), { items: newItems, updatedAt: serverTimestamp() });
     document.getElementById("rejectModal").style.display = "none";
     await renderRequestsTab();
   } catch (err) {
     msg.textContent = "Failed: " + err.message;
   }
 });
-
-// ---------- Request Stock (create) ----------
-async function renderNewRequestTab() {
-  await loadItems();
-  populateItemSelect(document.getElementById("reqItemSelect"));
-}
-
-document.getElementById("reqSubmitBtn").addEventListener("click", async () => {
-  const itemId = document.getElementById("reqItemSelect").value;
-  const qty = Number(document.getElementById("reqQtyInput").value);
-  const location = document.getElementById("reqLocationSelect").value;
-  const note = document.getElementById("reqNoteInput").value.trim();
-  const msg = document.getElementById("reqMsg");
-  if (!itemId || !qty || qty <= 0) { msg.textContent = "Select an item and enter a quantity"; return; }
-  const item = itemsById[itemId];
-  const btn = document.getElementById("reqSubmitBtn");
-  btn.disabled = true;
-  msg.textContent = "";
-  try {
-    const { collection, addDoc, serverTimestamp } = window.firestoreFns;
-    await addDoc(collection(window.db, "stockRequests"), {
-      itemId, itemName: item ? item.name : "", qtyRequested: qty, qtyIssued: 0,
-      location: location || null, note: note || null, status: "pending",
-      requestedByEmail: window.currentUser.email, requestedByName: window.currentUser.name,
-      createdAt: serverTimestamp(), updatedAt: serverTimestamp(), issuedByEmail: null
-    });
-    document.getElementById("reqQtyInput").value = "";
-    document.getElementById("reqNoteInput").value = "";
-    msg.textContent = "Request submitted";
-  } catch (err) {
-    msg.textContent = "Failed: " + err.message;
-  } finally {
-    btn.disabled = false;
-  }
-});
-
-// ---------- My Requests ----------
-async function renderMyRequestsTab() {
-  const wrap = document.getElementById("myRequestsList");
-  wrap.innerHTML = '<div class="empty-state">Loading&hellip;</div>';
-  const all = await loadRequests();
-  const mine = all.filter(r => r.requestedByEmail === window.currentUser.email);
-  wrap.innerHTML = mine.length ? mine.map(r => requestCardHtml(r, false)).join("") : '<div class="empty-state">You haven\'t submitted any requests yet</div>';
-}
 
 // ---------- Reports ----------
 let ledgerCache = [];
@@ -1394,10 +1532,10 @@ async function renderStaffTab() {
   const snap = await getDocs(collection(window.db, "staff"));
   const staffDocs = snap.docs.map(d => ({ email: d.id, ...d.data() })).sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
   wrap.innerHTML = staffDocs.length ? staffDocs.map(s => {
-    const perms = Array.isArray(s.permissions) ? s.permissions : ["scan", "request"];
-    const role = s.role === "admin" ? "admin" : "supervisor";
-    const roleLabel = role === "admin" ? "Admin" : "Supervisor";
-    const permsLabel = role === "admin" ? "All access" : (perms.length ? perms.map(p => p === "scan" ? "Scan" : "Request Stock").join(", ") : "No access");
+    const perms = Array.isArray(s.permissions) ? s.permissions : ["scan"];
+    const role = (s.role === "admin" || s.role === "manager") ? s.role : "supervisor";
+    const roleLabel = role === "admin" ? "Admin" : role === "manager" ? "Manager" : "Supervisor";
+    const permsLabel = role === "admin" ? "All access" : (perms.length ? perms.map(k => (ALL_PERMISSIONS.find(p => p.key === k) || {}).label || k).join(", ") : "No access");
     const isSelf = s.email === window.currentUser.email;
     return `<div class="ticket" style="flex-direction:column; align-items:stretch; gap:8px;" data-staff-email="${escapeHtml(s.email)}">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
@@ -1409,14 +1547,12 @@ async function renderStaffTab() {
         <div class="form-row"><label>Role</label>
           <select class="staff-role-select" data-email="${escapeHtml(s.email)}" ${isSelf ? "disabled" : ""}>
             <option value="supervisor" ${role === "supervisor" ? "selected" : ""}>Supervisor</option>
+            <option value="manager" ${role === "manager" ? "selected" : ""}>Manager</option>
             <option value="admin" ${role === "admin" ? "selected" : ""}>Admin</option>
           </select>
           ${isSelf ? '<div class="meta" style="margin-top:4px;">You can\'t change your own role here — ask another admin, or edit it in Firebase Console.</div>' : ""}
         </div>
-        <div class="meta" style="display:flex; gap:14px;">
-          <label style="display:flex; align-items:center; gap:5px;"><input type="checkbox" class="staff-perm-check" data-email="${escapeHtml(s.email)}" data-perm="scan" ${perms.includes("scan") ? "checked" : ""}> Scan</label>
-          <label style="display:flex; align-items:center; gap:5px;"><input type="checkbox" class="staff-perm-check" data-email="${escapeHtml(s.email)}" data-perm="request" ${perms.includes("request") ? "checked" : ""}> Request Stock</label>
-        </div>
+        <div class="perm-grid">${permCheckboxesHtml(s.email, perms)}</div>
       </div>
     </div>`;
   }).join("") : '<div class="empty-state">No staff records found</div>';
@@ -1436,9 +1572,9 @@ document.getElementById("staffList").addEventListener("click", e => {
 
 function refreshStaffSummary(row) {
   const role = row.querySelector(".staff-role-select").value;
-  const roleLabel = role === "admin" ? "Admin" : "Supervisor";
+  const roleLabel = role === "admin" ? "Admin" : role === "manager" ? "Manager" : "Supervisor";
   const perms = Array.from(row.querySelectorAll(".staff-perm-check")).filter(c => c.checked).map(c => c.dataset.perm);
-  const permsLabel = role === "admin" ? "All access" : (perms.length ? perms.map(p => p === "scan" ? "Scan" : "Request Stock").join(", ") : "No access");
+  const permsLabel = role === "admin" ? "All access" : (perms.length ? perms.map(k => (ALL_PERMISSIONS.find(p => p.key === k) || {}).label || k).join(", ") : "No access");
   row.querySelector(".staff-summary").textContent = `${roleLabel} · ${permsLabel}`;
 }
 
@@ -1484,6 +1620,10 @@ document.getElementById("staffList").addEventListener("change", async e => {
   }
 });
 
+document.getElementById("newStaffPermGrid").innerHTML = ALL_PERMISSIONS.map(p =>
+  `<label><input type="checkbox" class="new-staff-perm-check" data-perm="${p.key}" ${p.key === "scan" ? "checked" : ""}> ${p.label}</label>`
+).join("");
+
 document.getElementById("addStaffToggle").addEventListener("click", () => {
   const form = document.getElementById("addStaffForm");
   const showing = form.style.display !== "none";
@@ -1496,9 +1636,7 @@ document.getElementById("newStaffSubmitBtn").addEventListener("click", async () 
   const email = document.getElementById("newStaffEmailInput").value.trim();
   const password = document.getElementById("newStaffPasswordInput").value;
   const role = document.getElementById("newStaffRoleSelect").value;
-  const permissions = [];
-  if (document.getElementById("newStaffPermScan").checked) permissions.push("scan");
-  if (document.getElementById("newStaffPermRequest").checked) permissions.push("request");
+  const permissions = Array.from(document.querySelectorAll(".new-staff-perm-check")).filter(c => c.checked).map(c => c.dataset.perm);
   const msg = document.getElementById("newStaffMsg");
   if (!name || !email) { msg.textContent = "Name and email are required"; return; }
   if (!password || password.length < 6) { msg.textContent = "Password must be at least 6 characters"; return; }
@@ -1513,8 +1651,9 @@ document.getElementById("newStaffSubmitBtn").addEventListener("click", async () 
     document.getElementById("newStaffEmailInput").value = "";
     document.getElementById("newStaffPasswordInput").value = "";
     document.getElementById("newStaffRoleSelect").value = "supervisor";
-    document.getElementById("newStaffPermScan").checked = true;
-    document.getElementById("newStaffPermRequest").checked = true;
+    document.querySelectorAll(".new-staff-perm-check").forEach(c => {
+      c.checked = c.dataset.perm === "scan";
+    });
     msg.textContent = `Created login for ${email}`;
     document.getElementById("addStaffForm").style.display = "none";
     await renderStaffTab();
@@ -1944,24 +2083,38 @@ const lockError = document.getElementById("lockError");
 
 window.addEventListener("auth-changed", async (e) => {
   if (e.detail.signedIn) {
-    lockScreen.style.display = "none";
-    appRoot.style.display = "block";
     if (e.detail.email) {
       const profile = await window.shopAuth.getStaffProfile(e.detail.email);
-      window.currentUser = { email: e.detail.email, name: profile.name, role: profile.role, permissions: profile.permissions || ["scan", "request"] };
+      window.currentUser = { email: e.detail.email, name: profile.name, role: profile.role, permissions: profile.permissions || ["scan"] };
       console.log("[lpstock] logged in as", e.detail.email, "-> resolved profile:", profile);
       userInput.value = profile.name;
       const roleBadge = document.getElementById("roleBadge");
       roleBadge.textContent = "role: " + profile.role;
       roleBadge.style.background = profile.role === "admin" ? "#16A085" : "#95A5A6";
+      document.getElementById("userMenuName").textContent = profile.name || e.detail.email;
+      document.getElementById("userMenuEmail").textContent = e.detail.email;
+      document.getElementById("userAvatarInitial").textContent = (profile.name || e.detail.email).trim().charAt(0).toUpperCase();
       applyRoleVisibility();
-      showTab("scan");
+      // Admins land on Dashboard; everyone else already got a sensible
+      // default (their first permitted tab) from applyRoleVisibility above.
+      if (profile.role === "admin") {
+        showTab("dashboard");
+      }
       loadItems();
+      // On mobile, open the slide-out menu so the user picks a tab
+      // themselves instead of silently landing on one.
+      if (window.matchMedia("(max-width: 719px)").matches) {
+        openNavDrawer();
+      }
     }
+    // Only reveal the app once role-based tab visibility is already set,
+    // so admin-only tabs never flash briefly for a supervisor on load.
+    lockScreen.style.display = "none";
+    appRoot.style.display = "block";
   } else {
     lockScreen.style.display = "flex";
     appRoot.style.display = "none";
-    window.currentUser = { email: null, name: null, role: "supervisor", permissions: ["scan", "request"] };
+    window.currentUser = { email: null, name: null, role: "supervisor", permissions: ["scan"] };
   }
 });
 
@@ -1986,6 +2139,16 @@ lockPasswordInput.addEventListener("keydown", e => { if (e.key === "Enter") tryU
 
 document.getElementById("lockBtn").addEventListener("click", () => {
   window.shopAuth.signOut();
+});
+
+document.getElementById("userMenuToggle").addEventListener("click", e => {
+  e.stopPropagation();
+  const dropdown = document.getElementById("userMenuDropdown");
+  dropdown.style.display = dropdown.style.display === "none" ? "block" : "none";
+});
+document.getElementById("userMenuDropdown").addEventListener("click", e => e.stopPropagation());
+document.addEventListener("click", () => {
+  document.getElementById("userMenuDropdown").style.display = "none";
 });
 </script>
 </body>
