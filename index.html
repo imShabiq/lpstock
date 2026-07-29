@@ -48,12 +48,16 @@
         const snap = await getDoc(doc(window.db, "staff", email));
         if (snap.exists()) {
           const d = snap.data();
-          return { name: d.name || email, role: d.role === "admin" ? "admin" : "supervisor" };
+          return {
+            name: d.name || email,
+            role: d.role === "admin" ? "admin" : "supervisor",
+            permissions: Array.isArray(d.permissions) ? d.permissions : ["scan", "request"]
+          };
         }
-        return { name: email, role: "supervisor" };
+        return { name: email, role: "supervisor", permissions: ["scan", "request"] };
       } catch (err) {
         console.error("Failed to load staff profile:", err);
-        return { name: email, role: "supervisor" };
+        return { name: email, role: "supervisor", permissions: ["scan", "request"] };
       }
     },
     // Creates a new Auth login on a throwaway secondary Firebase app instance,
@@ -238,7 +242,7 @@
   .panel-header { font-size: 16px; font-weight: 700; margin-bottom: 10px; color: #2C3E50; }
   .form-card {
     background: #fff; border: 1px solid #D5DBDB; border-radius: 10px; padding: 14px;
-    margin-bottom: 16px; box-shadow: 0 1px 3px rgba(44,62,80,0.06);
+    margin-bottom: 16px; box-shadow: 0 1px 3px rgba(44,62,80,0.06); max-width: 520px;
   }
   .form-row { margin-bottom: 10px; }
   .form-row label {
@@ -260,6 +264,32 @@
     padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; white-space: nowrap;
   }
   .filter-chip.active { background: #2C3E50; color: #fff; border-color: #2C3E50; }
+  .ticket.low-stock { border-color: #E74C3C; border-width: 2px; background: #FDEDEC; }
+  .qty-in { color: #16A085; }
+  .qty-out { color: #E74C3C; }
+
+  @media (min-width: 720px) {
+    #appRoot { max-width: min(1600px, 96vw); margin: 0 auto; }
+    .topbar { border-radius: 12px 12px 0 0; }
+    .tab-panel { max-width: none; margin: 0; }
+    #itemsTableWrap, #requestsList, #reportLedger, #staffList,
+    #reportStockLevels, #myRequestsList, #historyList, #stockInRecent, #lowStockAlerts {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+      grid-auto-rows: 1fr;
+      gap: 12px;
+    }
+    #itemsTableWrap .ticket, #requestsList .ticket, #reportLedger .ticket, #staffList .ticket,
+    #reportStockLevels .ticket, #myRequestsList .ticket, #historyList .ticket,
+    #stockInRecent .ticket, #lowStockAlerts .ticket, #historyList .batch-card {
+      margin-bottom: 0;
+      height: 100%;
+      box-sizing: border-box;
+    }
+    #lowStockAlerts .list-header, #historyList .list-header, #historyList .back-row {
+      grid-column: 1 / -1;
+    }
+  }
 </style>
 </head>
 <body>
@@ -289,6 +319,7 @@
   <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
     <button id="lockBtn" style="background:transparent; color:#ECF0F1; border:1px solid #7F8C8D; font-size:12px; font-weight:600; padding:4px 10px; border-radius:6px;">Lock</button>
     <span class="badge" id="roleBadge" style="background:#95A5A6;">role: ?</span>
+    <span class="badge" id="lowStockBadge" style="background:#E74C3C; display:none;">0 low stock</span>
     <span class="badge" id="itemCount">0 items</span>
   </div>
 </div>
@@ -380,6 +411,7 @@
       <div class="form-row"><label>Unit</label><input type="text" id="itemUnitInput" placeholder="pcs / kg / box"></div>
       <div class="form-row"><label>QR code (optional)</label><input type="text" id="itemCodeInput" placeholder="Scan code for this item"></div>
       <div class="form-row"><label>Quantity</label><input type="number" id="itemQtyInput" placeholder="0" min="0"></div>
+      <div class="form-row"><label>Reorder level (optional)</label><input type="number" id="itemReorderInput" placeholder="Alert when stock falls to/below this" min="0"></div>
       <div style="display:flex; gap:8px;">
         <button class="btn-primary" id="itemSaveBtn" style="flex:1;">Add item</button>
         <button class="btn-secondary" id="itemCancelBtn" style="display:none;">Cancel</button>
@@ -453,6 +485,7 @@
 <div id="tab-reports" class="tab-panel">
   <div class="panel-wrap">
     <div class="panel-header">Reports</div>
+    <div id="lowStockAlerts"></div>
     <div class="list-header">Current stock levels</div>
     <div id="reportStockLevels"></div>
     <div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px;">
@@ -473,7 +506,8 @@
 <div id="tab-staff" class="tab-panel">
   <div class="panel-wrap">
     <div class="panel-header">Manage Users</div>
-    <div class="form-card">
+    <button class="btn-primary" id="addStaffToggle" style="width:100%; margin-bottom:12px;">+ Add User</button>
+    <div class="form-card" id="addStaffForm" style="display:none;">
       <div class="form-row"><label>Name</label><input type="text" id="newStaffNameInput" placeholder="Full name"></div>
       <div class="form-row"><label>Email</label><input type="email" id="newStaffEmailInput" placeholder="name@example.com"></div>
       <div class="form-row"><label>Password</label><input type="text" id="newStaffPasswordInput" placeholder="At least 6 characters"></div>
@@ -482,6 +516,12 @@
           <option value="supervisor" selected>Supervisor</option>
           <option value="admin">Admin</option>
         </select>
+      </div>
+      <div class="form-row"><label>Permissions (for Supervisor role)</label>
+        <div style="display:flex; gap:14px; padding-top:4px;">
+          <label style="display:flex; align-items:center; gap:5px; font-size:13px; color:#2C3E50;"><input type="checkbox" id="newStaffPermScan" checked> Scan</label>
+          <label style="display:flex; align-items:center; gap:5px; font-size:13px; color:#2C3E50;"><input type="checkbox" id="newStaffPermRequest" checked> Request Stock</label>
+        </div>
       </div>
       <button class="btn-primary" id="newStaffSubmitBtn" style="width:100%;">Create user</button>
       <div id="newStaffMsg" class="form-msg"></div>
@@ -499,6 +539,15 @@
       <div class="form-row"><label>Quantity to issue</label><input type="number" id="issueQtyInput" min="1"></div>
       <button class="btn-primary" id="issueConfirmBtn" style="width:100%;">Confirm issue</button>
       <div id="issueMsg" class="form-msg"></div>
+      <div style="text-align:center; margin-top:10px;">
+        <button id="issueScanToggle" style="background:none; border:none; color:#16A085; font-size:12px; font-weight:600; padding:4px; text-decoration:underline;">Scan QR to issue instead</button>
+      </div>
+      <div id="issueScanWrap" style="display:none; margin-top:8px;">
+        <div style="position:relative; width:100%; aspect-ratio:4/3; background:#000; border-radius:8px; overflow:hidden;">
+          <video id="issueVideo" playsinline autoplay muted style="width:100%; height:100%; object-fit:cover; display:block;"></video>
+        </div>
+        <div class="meta" id="issueScanStatus" style="text-align:center; margin-top:6px;">Point camera at the item's QR code</div>
+      </div>
     </div>
   </div>
 </div>
@@ -511,13 +560,6 @@
       <button class="btn-danger" id="rejectConfirmBtn" style="width:100%;">Confirm reject</button>
       <div id="rejectMsg" class="form-msg"></div>
     </div>
-  </div>
-</div>
-
-<div id="tab-history" class="tab-panel">
-  <div class="panel-wrap">
-    <div class="panel-header" id="historyTitle">Batch history</div>
-    <div id="historyList"></div>
   </div>
 </div>
 
@@ -539,7 +581,7 @@ const BATCHES_KEY = "lpScannerBatches";
 const LAST_LOCATION_KEY = "lpScannerLastLocation";
 const LAST_USER_KEY = "lpScannerLastUser";
 
-window.currentUser = { email: null, name: null, role: "supervisor" };
+window.currentUser = { email: null, name: null, role: "supervisor", permissions: ["scan", "request"] };
 let itemsCache = [];
 let itemsById = {};
 let itemsByCode = {};
@@ -616,7 +658,6 @@ async function getAllBatches() {
 
 // ---------- Tab navigation ----------
 const TAB_LOADERS = {
-  history: renderBatchList,
   items: renderItemsTab,
   stockin: renderStockInTab,
   requests: renderRequestsTab,
@@ -629,19 +670,33 @@ const TAB_LOADERS = {
 function showTab(name) {
   document.querySelectorAll(".tab-panel").forEach(p => p.style.display = "none");
   const panel = document.getElementById("tab-" + name);
-  if (panel) panel.style.display = (name === "scan") ? "block" : "block";
+  if (panel) panel.style.display = "block";
   document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  if (name === "scan") {
+    document.getElementById("scanHistoryView").style.display = "none";
+    document.getElementById("scanMainView").style.display = "block";
+  }
   if (TAB_LOADERS[name]) TAB_LOADERS[name]();
 }
 
+const TAB_PERMISSION = { scan: "scan", newrequest: "request", myrequests: "request" };
+
 function applyRoleVisibility() {
   const role = window.currentUser.role;
+  const perms = window.currentUser.permissions || [];
   document.querySelectorAll(".tab-btn").forEach(btn => {
     const roles = btn.dataset.roles.split(",");
-    btn.style.display = roles.includes(role) ? "" : "none";
+    let visible = roles.includes(role);
+    if (visible && role !== "admin" && TAB_PERMISSION[btn.dataset.tab]) {
+      visible = perms.includes(TAB_PERMISSION[btn.dataset.tab]);
+    }
+    btn.style.display = visible ? "" : "none";
   });
   const activeBtn = document.querySelector(".tab-btn.active");
-  if (activeBtn && activeBtn.style.display === "none") showTab("scan");
+  if (!activeBtn || activeBtn.style.display === "none") {
+    const firstVisible = Array.from(document.querySelectorAll(".tab-btn")).find(b => b.style.display !== "none");
+    showTab(firstVisible ? firstVisible.dataset.tab : "scan");
+  }
 }
 
 document.getElementById("tabBar").addEventListener("click", e => {
@@ -667,7 +722,24 @@ async function loadItems() {
   itemsCache = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
   itemsById = {}; itemsByCode = {};
   itemsCache.forEach(it => { itemsById[it.id] = it; if (it.code) itemsByCode[it.code] = it; });
+  updateLowStockBadge();
   return itemsCache;
+}
+
+function isLowStock(it) {
+  return !!it.reorderLevel && it.reorderLevel > 0 && (it.qty || 0) <= it.reorderLevel;
+}
+
+function updateLowStockBadge() {
+  const badge = document.getElementById("lowStockBadge");
+  if (!badge) return;
+  const count = itemsCache.filter(isLowStock).length;
+  if (count > 0) {
+    badge.textContent = count + " low stock";
+    badge.style.display = "";
+  } else {
+    badge.style.display = "none";
+  }
 }
 
 function populateItemSelect(selectEl) {
@@ -678,10 +750,12 @@ function populateItemSelect(selectEl) {
 }
 
 function itemRowHtml(it) {
-  return `<div class="ticket" data-item-id="${escapeHtml(it.id)}">
+  const low = isLowStock(it);
+  return `<div class="ticket${low ? " low-stock" : ""}" data-item-id="${escapeHtml(it.id)}">
     <div>
       <div class="code">${escapeHtml(it.name)}</div>
-      <div class="meta">${escapeHtml(it.unit || "-")}${it.code ? " · code: " + escapeHtml(it.code) : ""}</div>
+      <div class="meta">${escapeHtml(it.unit || "-")}${it.code ? " · code: " + escapeHtml(it.code) : ""}${it.reorderLevel ? " · reorder at " + it.reorderLevel : ""}</div>
+      ${low ? '<div class="status-pill" style="background:#E74C3C; margin-top:4px; display:inline-block;">Low stock</div>' : ""}
     </div>
     <div class="qty-wrap">
       <div class="qty">${it.qty || 0}</div>
@@ -703,6 +777,7 @@ function resetItemForm() {
   document.getElementById("itemUnitInput").value = "";
   document.getElementById("itemCodeInput").value = "";
   document.getElementById("itemQtyInput").value = "";
+  document.getElementById("itemReorderInput").value = "";
   document.getElementById("itemSaveBtn").textContent = "Add item";
   document.getElementById("itemCancelBtn").style.display = "none";
 }
@@ -719,6 +794,7 @@ document.getElementById("itemsTableWrap").addEventListener("click", e => {
   document.getElementById("itemUnitInput").value = it.unit || "";
   document.getElementById("itemCodeInput").value = it.code || "";
   document.getElementById("itemQtyInput").value = it.qty || 0;
+  document.getElementById("itemReorderInput").value = it.reorderLevel || "";
   document.getElementById("itemSaveBtn").textContent = "Save changes";
   document.getElementById("itemCancelBtn").style.display = "";
 });
@@ -730,6 +806,8 @@ document.getElementById("itemSaveBtn").addEventListener("click", async () => {
   const unit = document.getElementById("itemUnitInput").value.trim();
   const code = document.getElementById("itemCodeInput").value.trim();
   const qty = Math.max(0, Number(document.getElementById("itemQtyInput").value) || 0);
+  const reorderRaw = document.getElementById("itemReorderInput").value;
+  const reorderLevel = reorderRaw === "" ? 0 : Math.max(0, Number(reorderRaw) || 0);
   const msg = document.getElementById("itemFormMsg");
   if (!name) { msg.textContent = "Name is required"; return; }
   const saveBtn = document.getElementById("itemSaveBtn");
@@ -741,7 +819,7 @@ document.getElementById("itemSaveBtn").addEventListener("click", async () => {
       const existing = itemsById[id];
       const delta = qty - (existing ? (existing.qty || 0) : 0);
       const wb = writeBatch(window.db);
-      wb.update(doc(window.db, "items", id), { name, unit, code, updatedAt: serverTimestamp(), qty: increment(delta) });
+      wb.update(doc(window.db, "items", id), { name, unit, code, reorderLevel, updatedAt: serverTimestamp(), qty: increment(delta) });
       if (delta !== 0) {
         const txRef = doc(collection(window.db, "stockTransactions"));
         wb.set(txRef, {
@@ -753,7 +831,7 @@ document.getElementById("itemSaveBtn").addEventListener("click", async () => {
       await wb.commit();
     } else {
       const ref = await addDoc(collection(window.db, "items"), {
-        name, unit, code, qty, createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+        name, unit, code, qty, reorderLevel, createdAt: serverTimestamp(), updatedAt: serverTimestamp()
       });
       if (qty > 0) {
         await addDoc(collection(window.db, "stockTransactions"), {
@@ -786,7 +864,7 @@ async function renderStockInRecent() {
   const txs = (await loadTransactions()).filter(t => t.type === "in").slice(0, 20);
   wrap.innerHTML = txs.length ? txs.map(t => `<div class="ticket">
     <div><div class="code">${escapeHtml(t.itemName)}</div><div class="meta">${escapeHtml(t.userName || t.userEmail || "")} &middot; ${fmtTimestamp(t.timestamp)}</div></div>
-    <div class="qty">+${t.qty}</div>
+    <div class="qty qty-in">+${t.qty}</div>
   </div>`).join("") : '<div class="empty-state">No stock-in entries yet</div>';
 }
 
@@ -899,14 +977,18 @@ function openIssueModal(id) {
   document.getElementById("issueContext").textContent = `${r.itemName} — remaining ${remaining}, current stock ${item ? item.qty : "?"}`;
   document.getElementById("issueQtyInput").value = remaining;
   document.getElementById("issueMsg").textContent = "";
+  document.getElementById("issueScanWrap").style.display = "none";
+  stopIssueScan();
   document.getElementById("issueModal").style.display = "flex";
 }
 
 document.getElementById("issueCancelBtn").addEventListener("click", () => {
+  stopIssueScan();
+  document.getElementById("issueScanWrap").style.display = "none";
   document.getElementById("issueModal").style.display = "none";
 });
 
-document.getElementById("issueConfirmBtn").addEventListener("click", async () => {
+async function performIssue() {
   if (window.currentUser.role !== "admin") return;
   const r = requestsCache.find(x => x.id === activeRequestId);
   if (!r) return;
@@ -934,6 +1016,8 @@ document.getElementById("issueConfirmBtn").addEventListener("click", async () =>
       note: r.note || null, requestId: r.id, timestamp: serverTimestamp()
     });
     await wb.commit();
+    stopIssueScan();
+    document.getElementById("issueScanWrap").style.display = "none";
     document.getElementById("issueModal").style.display = "none";
     await renderRequestsTab();
   } catch (err) {
@@ -941,7 +1025,95 @@ document.getElementById("issueConfirmBtn").addEventListener("click", async () =>
   } finally {
     btn.disabled = false;
   }
+}
+
+document.getElementById("issueConfirmBtn").addEventListener("click", performIssue);
+
+// ---------- Issue modal: scan QR to issue ----------
+let issueStream = null;
+let issueScanning = false;
+let issueDetecting = false;
+const issueVideo = document.getElementById("issueVideo");
+const issueDecodeCanvas = document.createElement("canvas");
+const issueDctx = issueDecodeCanvas.getContext("2d", { willReadFrequently: true });
+
+document.getElementById("issueScanToggle").addEventListener("click", async () => {
+  const wrap = document.getElementById("issueScanWrap");
+  const showing = wrap.style.display !== "none";
+  if (showing) {
+    stopIssueScan();
+    wrap.style.display = "none";
+  } else {
+    wrap.style.display = "block";
+    document.getElementById("issueScanStatus").textContent = "Point camera at the item's QR code";
+    await startIssueScan();
+  }
 });
+
+async function startIssueScan() {
+  try {
+    issueStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    issueVideo.srcObject = issueStream;
+    await issueVideo.play();
+    issueScanning = true;
+    requestAnimationFrame(issueScanLoop);
+  } catch (err) {
+    document.getElementById("issueScanStatus").textContent = "Camera error: " + err.message;
+  }
+}
+
+function stopIssueScan() {
+  issueScanning = false;
+  if (issueStream) {
+    issueStream.getTracks().forEach(t => t.stop());
+    issueStream = null;
+  }
+}
+
+async function issueScanLoop() {
+  if (!issueScanning) return;
+  if (!issueDetecting) {
+    issueDetecting = true;
+    try {
+      if (issueVideo.readyState === issueVideo.HAVE_ENOUGH_DATA && issueVideo.videoWidth) {
+        let code = null;
+        if (barcodeDetector) {
+          const codes = await barcodeDetector.detect(issueVideo);
+          if (codes.length > 0) code = codes[0].rawValue;
+        } else if (typeof jsQR === "function") {
+          const scale = Math.min(1, MAX_DECODE_DIM / Math.max(issueVideo.videoWidth, issueVideo.videoHeight));
+          const w = Math.round(issueVideo.videoWidth * scale);
+          const h = Math.round(issueVideo.videoHeight * scale);
+          if (issueDecodeCanvas.width !== w || issueDecodeCanvas.height !== h) {
+            issueDecodeCanvas.width = w;
+            issueDecodeCanvas.height = h;
+          }
+          issueDctx.drawImage(issueVideo, 0, 0, w, h);
+          const imgData = issueDctx.getImageData(0, 0, w, h);
+          const result = jsQR(imgData.data, w, h, { inversionAttempts: "dontInvert" });
+          if (result && result.data) code = result.data;
+        }
+        if (code) await handleIssueScanCode(code);
+      }
+    } catch (err) { /* ignore transient decode errors, keep scanning */ }
+    issueDetecting = false;
+  }
+  if (issueScanning) requestAnimationFrame(issueScanLoop);
+}
+
+async function handleIssueScanCode(code) {
+  const r = requestsCache.find(x => x.id === activeRequestId);
+  const status = document.getElementById("issueScanStatus");
+  if (!r) return;
+  const item = itemsById[r.itemId];
+  if (!item || !item.code || item.code !== code) {
+    status.textContent = `Scanned "${code}" doesn't match this item — try again`;
+    return;
+  }
+  status.textContent = "Matched — issuing…";
+  stopIssueScan();
+  await performIssue();
+}
 
 function openRejectModal(id) {
   if (window.currentUser.role !== "admin") return;
@@ -1028,13 +1200,31 @@ function ledgerQtyDisplay(t) {
   return (t.qty > 0 ? "+" : "") + t.qty;
 }
 
+function ledgerQtyClass(t) {
+  if (t.type === "in") return "qty-in";
+  if (t.type === "out" || t.type === "issue") return "qty-out";
+  return t.qty >= 0 ? "qty-in" : "qty-out";
+}
+
 async function renderReportsTab() {
   await loadItems();
+  const alertsWrap = document.getElementById("lowStockAlerts");
+  const lowItems = itemsCache.filter(isLowStock);
+  alertsWrap.innerHTML = lowItems.length ? `
+    <div class="list-header" style="color:#E74C3C;">Low stock alerts</div>
+    ${lowItems.map(it => `<div class="ticket low-stock">
+      <div><div class="code">${escapeHtml(it.name)}</div><div class="meta">reorder at ${it.reorderLevel}</div></div>
+      <div class="qty" style="color:#E74C3C;">${it.qty || 0}</div>
+    </div>`).join("")}` : "";
+
   const stockWrap = document.getElementById("reportStockLevels");
-  stockWrap.innerHTML = itemsCache.length ? itemsCache.map(it => `<div class="ticket">
+  stockWrap.innerHTML = itemsCache.length ? itemsCache.map(it => {
+    const low = isLowStock(it);
+    return `<div class="ticket${low ? " low-stock" : ""}">
     <div><div class="code">${escapeHtml(it.name)}</div><div class="meta">${escapeHtml(it.unit || "")}${it.code ? " &middot; " + escapeHtml(it.code) : ""}</div></div>
-    <div class="qty">${it.qty || 0}</div>
-  </div>`).join("") : '<div class="empty-state">No items yet</div>';
+    <div class="qty"${low ? ' style="color:#E74C3C;"' : ""}>${it.qty || 0}</div>
+  </div>`;
+  }).join("") : '<div class="empty-state">No items yet</div>';
 
   const ledgerWrap = document.getElementById("reportLedger");
   ledgerWrap.innerHTML = '<div class="empty-state">Loading&hellip;</div>';
@@ -1047,7 +1237,7 @@ function renderFilteredLedger() {
   const filtered = ledgerFilter === "all" ? ledgerCache : ledgerCache.filter(t => t.type === ledgerFilter);
   wrap.innerHTML = filtered.length ? filtered.map(t => `<div class="ticket">
     <div><div class="code">${escapeHtml(t.itemName)}</div><div class="meta">${escapeHtml(t.type)} &middot; ${escapeHtml(t.userName || t.userEmail || "")}${t.location ? " &middot; " + escapeHtml(t.location) : ""} &middot; ${fmtTimestamp(t.timestamp)}</div></div>
-    <div class="qty">${ledgerQtyDisplay(t)}</div>
+    <div class="qty ${ledgerQtyClass(t)}">${ledgerQtyDisplay(t)}</div>
   </div>`).join("") : '<div class="empty-state">No transactions</div>';
 }
 
@@ -1080,30 +1270,101 @@ async function renderStaffTab() {
   const { collection, getDocs } = window.firestoreFns;
   const snap = await getDocs(collection(window.db, "staff"));
   const staffDocs = snap.docs.map(d => ({ email: d.id, ...d.data() })).sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
-  wrap.innerHTML = staffDocs.length ? staffDocs.map(s => `<div class="ticket">
-    <div><div class="code">${escapeHtml(s.name || s.email)}</div><div class="meta">${escapeHtml(s.email)}</div></div>
-    <select class="staff-role-select" data-email="${escapeHtml(s.email)}" style="padding:6px 8px; border-radius:6px; border:1px solid #D5DBDB; font-family:inherit;">
-      <option value="supervisor" ${(s.role || "supervisor") === "supervisor" ? "selected" : ""}>Supervisor</option>
-      <option value="admin" ${s.role === "admin" ? "selected" : ""}>Admin</option>
-    </select>
-  </div>`).join("") : '<div class="empty-state">No staff records found</div>';
+  wrap.innerHTML = staffDocs.length ? staffDocs.map(s => {
+    const perms = Array.isArray(s.permissions) ? s.permissions : ["scan", "request"];
+    const role = s.role === "admin" ? "admin" : "supervisor";
+    const roleLabel = role === "admin" ? "Admin" : "Supervisor";
+    const permsLabel = role === "admin" ? "All access" : (perms.length ? perms.map(p => p === "scan" ? "Scan" : "Request Stock").join(", ") : "No access");
+    const isSelf = s.email === window.currentUser.email;
+    return `<div class="ticket" style="flex-direction:column; align-items:stretch; gap:8px;" data-staff-email="${escapeHtml(s.email)}">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <div><div class="code">${escapeHtml(s.name || s.email)}${isSelf ? " (you)" : ""}</div><div class="meta">${escapeHtml(s.email)}</div></div>
+        <button class="btn-secondary staff-edit-toggle" data-email="${escapeHtml(s.email)}" style="font-size:12px; padding:6px 10px; flex-shrink:0;">Edit</button>
+      </div>
+      <div class="meta staff-summary">${roleLabel} &middot; ${escapeHtml(permsLabel)}</div>
+      <div class="staff-edit-panel" style="display:none;">
+        <div class="form-row"><label>Role</label>
+          <select class="staff-role-select" data-email="${escapeHtml(s.email)}" ${isSelf ? "disabled" : ""}>
+            <option value="supervisor" ${role === "supervisor" ? "selected" : ""}>Supervisor</option>
+            <option value="admin" ${role === "admin" ? "selected" : ""}>Admin</option>
+          </select>
+          ${isSelf ? '<div class="meta" style="margin-top:4px;">You can\'t change your own role here — ask another admin, or edit it in Firebase Console.</div>' : ""}
+        </div>
+        <div class="meta" style="display:flex; gap:14px;">
+          <label style="display:flex; align-items:center; gap:5px;"><input type="checkbox" class="staff-perm-check" data-email="${escapeHtml(s.email)}" data-perm="scan" ${perms.includes("scan") ? "checked" : ""}> Scan</label>
+          <label style="display:flex; align-items:center; gap:5px;"><input type="checkbox" class="staff-perm-check" data-email="${escapeHtml(s.email)}" data-perm="request" ${perms.includes("request") ? "checked" : ""}> Request Stock</label>
+        </div>
+      </div>
+    </div>`;
+  }).join("") : '<div class="empty-state">No staff records found</div>';
+}
+
+document.getElementById("staffList").addEventListener("click", e => {
+  const toggle = e.target.closest(".staff-edit-toggle");
+  if (!toggle) return;
+  const row = toggle.closest(".ticket");
+  const panel = row.querySelector(".staff-edit-panel");
+  const summary = row.querySelector(".staff-summary");
+  const editing = panel.style.display !== "none";
+  panel.style.display = editing ? "none" : "block";
+  summary.style.display = editing ? "block" : "none";
+  toggle.textContent = editing ? "Edit" : "Done";
+});
+
+function refreshStaffSummary(row) {
+  const role = row.querySelector(".staff-role-select").value;
+  const roleLabel = role === "admin" ? "Admin" : "Supervisor";
+  const perms = Array.from(row.querySelectorAll(".staff-perm-check")).filter(c => c.checked).map(c => c.dataset.perm);
+  const permsLabel = role === "admin" ? "All access" : (perms.length ? perms.map(p => p === "scan" ? "Scan" : "Request Stock").join(", ") : "No access");
+  row.querySelector(".staff-summary").textContent = `${roleLabel} · ${permsLabel}`;
 }
 
 document.getElementById("staffList").addEventListener("change", async e => {
   const sel = e.target.closest(".staff-role-select");
-  if (!sel) return;
+  const permCheck = e.target.closest(".staff-perm-check");
+  if (!sel && !permCheck) return;
   if (window.currentUser.role !== "admin") return;
-  const email = sel.dataset.email;
-  const role = sel.value;
-  sel.disabled = true;
-  try {
-    const { doc, setDoc } = window.firestoreFns;
-    await setDoc(doc(window.db, "staff", email), { role }, { merge: true });
-  } catch (err) {
-    alert("Failed to update role: " + err.message);
-  } finally {
-    sel.disabled = false;
+  if (sel) {
+    const email = sel.dataset.email;
+    const role = sel.value;
+    const row = sel.closest(".ticket");
+    if (email === window.currentUser.email) {
+      alert("You can't change your own role here — ask another admin, or edit it in Firebase Console.");
+      sel.value = "admin";
+      refreshStaffSummary(row);
+      return;
+    }
+    sel.disabled = true;
+    try {
+      const { doc, setDoc } = window.firestoreFns;
+      await setDoc(doc(window.db, "staff", email), { role }, { merge: true });
+      refreshStaffSummary(row);
+    } catch (err) {
+      alert("Failed to update role: " + err.message);
+    } finally {
+      sel.disabled = false;
+    }
+  } else if (permCheck) {
+    const email = permCheck.dataset.email;
+    const row = permCheck.closest(".ticket");
+    const permissions = Array.from(row.querySelectorAll(".staff-perm-check")).filter(c => c.checked).map(c => c.dataset.perm);
+    permCheck.disabled = true;
+    try {
+      const { doc, setDoc } = window.firestoreFns;
+      await setDoc(doc(window.db, "staff", email), { permissions }, { merge: true });
+      refreshStaffSummary(row);
+    } catch (err) {
+      alert("Failed to update permissions: " + err.message);
+    } finally {
+      permCheck.disabled = false;
+    }
   }
+});
+
+document.getElementById("addStaffToggle").addEventListener("click", () => {
+  const form = document.getElementById("addStaffForm");
+  const showing = form.style.display !== "none";
+  form.style.display = showing ? "none" : "block";
 });
 
 document.getElementById("newStaffSubmitBtn").addEventListener("click", async () => {
@@ -1112,6 +1373,9 @@ document.getElementById("newStaffSubmitBtn").addEventListener("click", async () 
   const email = document.getElementById("newStaffEmailInput").value.trim();
   const password = document.getElementById("newStaffPasswordInput").value;
   const role = document.getElementById("newStaffRoleSelect").value;
+  const permissions = [];
+  if (document.getElementById("newStaffPermScan").checked) permissions.push("scan");
+  if (document.getElementById("newStaffPermRequest").checked) permissions.push("request");
   const msg = document.getElementById("newStaffMsg");
   if (!name || !email) { msg.textContent = "Name and email are required"; return; }
   if (!password || password.length < 6) { msg.textContent = "Password must be at least 6 characters"; return; }
@@ -1121,12 +1385,15 @@ document.getElementById("newStaffSubmitBtn").addEventListener("click", async () 
   try {
     await window.shopAuth.createStaffLogin(email, password);
     const { doc, setDoc } = window.firestoreFns;
-    await setDoc(doc(window.db, "staff", email), { name, role }, { merge: true });
+    await setDoc(doc(window.db, "staff", email), { name, role, permissions }, { merge: true });
     document.getElementById("newStaffNameInput").value = "";
     document.getElementById("newStaffEmailInput").value = "";
     document.getElementById("newStaffPasswordInput").value = "";
     document.getElementById("newStaffRoleSelect").value = "supervisor";
+    document.getElementById("newStaffPermScan").checked = true;
+    document.getElementById("newStaffPermRequest").checked = true;
     msg.textContent = `Created login for ${email}`;
+    document.getElementById("addStaffForm").style.display = "none";
     await renderStaffTab();
   } catch (err) {
     msg.textContent = "Failed to create user: " + err.message;
@@ -1373,6 +1640,16 @@ document.getElementById("manualToggle").addEventListener("click", () => {
 const historyList = document.getElementById("historyList");
 const historyTitle = document.getElementById("historyTitle");
 
+document.getElementById("viewHistoryBtn").addEventListener("click", () => {
+  document.getElementById("scanMainView").style.display = "none";
+  document.getElementById("scanHistoryView").style.display = "block";
+  renderBatchList();
+});
+document.getElementById("backToScanBtn").addEventListener("click", () => {
+  document.getElementById("scanHistoryView").style.display = "none";
+  document.getElementById("scanMainView").style.display = "block";
+});
+
 let batchListCache = [];
 
 async function renderBatchList() {
@@ -1548,7 +1825,7 @@ window.addEventListener("auth-changed", async (e) => {
     appRoot.style.display = "block";
     if (e.detail.email) {
       const profile = await window.shopAuth.getStaffProfile(e.detail.email);
-      window.currentUser = { email: e.detail.email, name: profile.name, role: profile.role };
+      window.currentUser = { email: e.detail.email, name: profile.name, role: profile.role, permissions: profile.permissions || ["scan", "request"] };
       console.log("[lpstock] logged in as", e.detail.email, "-> resolved profile:", profile);
       userInput.value = profile.name;
       const roleBadge = document.getElementById("roleBadge");
@@ -1561,7 +1838,7 @@ window.addEventListener("auth-changed", async (e) => {
   } else {
     lockScreen.style.display = "flex";
     appRoot.style.display = "none";
-    window.currentUser = { email: null, name: null, role: "supervisor" };
+    window.currentUser = { email: null, name: null, role: "supervisor", permissions: ["scan", "request"] };
   }
 });
 
