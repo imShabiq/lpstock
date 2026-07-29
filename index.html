@@ -7,6 +7,7 @@
 <link rel="icon" type="image/jpeg" href="logo.jpg">
 <script src="jsQR.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
 
 <script type="module">
   import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js";
@@ -264,6 +265,15 @@
     padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; white-space: nowrap;
   }
   .filter-chip.active { background: #2C3E50; color: #fff; border-color: #2C3E50; }
+  #tab-dashboard { max-width: 1100px; }
+  .dash-chart-box {
+    background: #fff; border: 1px solid #D5DBDB; border-radius: 10px; padding: 12px; margin-bottom: 16px;
+    height: 280px; box-sizing: border-box; position: relative;
+  }
+  @media (min-width: 860px) {
+    .dash-grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; align-items: start; }
+    .dash-card .dash-chart-box { margin-bottom: 0; }
+  }
   .ticket.low-stock { border-color: #E74C3C; border-width: 2px; background: #FDEDEC; }
   .qty-in { color: #16A085; }
   .qty-out { color: #E74C3C; }
@@ -304,6 +314,7 @@
 
 <div class="tabbar" id="tabBar">
   <button class="tab-btn active" data-tab="scan" data-roles="admin,supervisor">Scan</button>
+  <button class="tab-btn" data-tab="dashboard" data-roles="admin">Dashboard</button>
   <button class="tab-btn" data-tab="items" data-roles="admin">Items</button>
   <button class="tab-btn" data-tab="stockin" data-roles="admin">Stock In</button>
   <button class="tab-btn" data-tab="requests" data-roles="admin">Requests</button>
@@ -379,6 +390,36 @@
 </div>
 
 </div> <!-- /tab-scan -->
+
+<div id="tab-dashboard" class="tab-panel">
+  <div class="panel-wrap">
+    <div class="panel-header">Dashboard</div>
+    <div class="stats-bar" style="padding:0 0 10px;">
+      <div class="stat-card"><div class="num" id="dashTotalItems">0</div><div class="lbl">Items</div></div>
+      <div class="stat-card"><div class="num" id="dashTotalQty">0</div><div class="lbl">Total stock</div></div>
+      <div class="stat-card"><div class="num" id="dashLowStock" style="color:#E74C3C;">0</div><div class="lbl">Low stock</div></div>
+      <div class="stat-card"><div class="num" id="dashPendingReq" style="color:#F39C12;">0</div><div class="lbl">Pending req.</div></div>
+    </div>
+    <div class="dash-grid">
+      <div class="dash-card">
+        <div class="list-header">Stock levels</div>
+        <div class="dash-chart-box">
+          <canvas id="dashStockChart" height="220"></canvas>
+        </div>
+      </div>
+      <div class="dash-card">
+        <div class="list-header">Requests by status</div>
+        <div class="dash-chart-box" style="max-width:320px; margin-left:auto; margin-right:auto;">
+          <canvas id="dashRequestsChart" height="220"></canvas>
+        </div>
+      </div>
+    </div>
+    <div class="list-header">Stock movement (last 14 days)</div>
+    <div class="dash-chart-box">
+      <canvas id="dashMovementChart" height="220"></canvas>
+    </div>
+  </div>
+</div>
 
 <div id="tab-items" class="tab-panel">
   <div class="panel-wrap">
@@ -636,6 +677,7 @@ async function getAllBatches() {
 
 // ---------- Tab navigation ----------
 const TAB_LOADERS = {
+  dashboard: renderDashboardTab,
   items: renderItemsTab,
   stockin: renderStockInTab,
   requests: renderRequestsTab,
@@ -893,6 +935,109 @@ async function loadRequests(max = 300) {
   const q = query(collection(window.db, "stockRequests"), orderBy("createdAt", "desc"), limit(max));
   const snap = await getDocs(q);
   return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+}
+
+// ---------- Dashboard ----------
+let dashStockChart = null;
+let dashRequestsChart = null;
+let dashMovementChart = null;
+
+async function renderDashboardTab() {
+  await loadItems();
+  const [requests, transactions] = await Promise.all([loadRequests(), loadTransactions()]);
+
+  document.getElementById("dashTotalItems").textContent = itemsCache.length;
+  document.getElementById("dashTotalQty").textContent = itemsCache.reduce((s, it) => s + (it.qty || 0), 0);
+  document.getElementById("dashLowStock").textContent = itemsCache.filter(isLowStock).length;
+  document.getElementById("dashPendingReq").textContent = requests.filter(r => r.status === "pending").length;
+
+  renderDashStockChart();
+  renderDashRequestsChart(requests);
+  renderDashMovementChart(transactions);
+}
+
+function renderDashStockChart() {
+  const canvas = document.getElementById("dashStockChart");
+  const sorted = itemsCache.slice().sort((a, b) => (b.qty || 0) - (a.qty || 0)).slice(0, 15);
+  if (dashStockChart) dashStockChart.destroy();
+  dashStockChart = new Chart(canvas, {
+    type: "bar",
+    data: {
+      labels: sorted.map(it => it.name),
+      datasets: [{
+        label: "Qty",
+        data: sorted.map(it => it.qty || 0),
+        backgroundColor: sorted.map(it => isLowStock(it) ? "#E74C3C" : "#16A085"),
+        borderRadius: 4
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+    }
+  });
+}
+
+function renderDashRequestsChart(requests) {
+  const canvas = document.getElementById("dashRequestsChart");
+  const statuses = ["pending", "partial", "issued", "rejected"];
+  const colorMap = { pending: "#F39C12", partial: "#2980B9", issued: "#16A085", rejected: "#E74C3C" };
+  if (dashRequestsChart) dashRequestsChart.destroy();
+  dashRequestsChart = new Chart(canvas, {
+    type: "doughnut",
+    data: {
+      labels: statuses.map(s => s[0].toUpperCase() + s.slice(1)),
+      datasets: [{
+        data: statuses.map(s => requests.filter(r => r.status === s).length),
+        backgroundColor: statuses.map(s => colorMap[s])
+      }]
+    },
+    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: "bottom" } } }
+  });
+}
+
+function renderDashMovementChart(transactions) {
+  const canvas = document.getElementById("dashMovementChart");
+  const days = [];
+  const inByDay = {};
+  const outByDay = {};
+  const today = new Date();
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(d.getDate() - i);
+    const key = d.toISOString().slice(0, 10);
+    days.push(key);
+    inByDay[key] = 0;
+    outByDay[key] = 0;
+  }
+  transactions.forEach(t => {
+    if (!t.timestamp) return;
+    let date;
+    try { date = t.timestamp.toDate(); } catch (err) { return; }
+    const key = date.toISOString().slice(0, 10);
+    if (!(key in inByDay)) return;
+    if (t.type === "in") inByDay[key] += t.qty || 0;
+    else if (t.type === "out" || t.type === "issue") outByDay[key] += t.qty || 0;
+  });
+  if (dashMovementChart) dashMovementChart.destroy();
+  dashMovementChart = new Chart(canvas, {
+    type: "line",
+    data: {
+      labels: days.map(d => d.slice(5)),
+      datasets: [
+        { label: "In", data: days.map(d => inByDay[d]), borderColor: "#16A085", backgroundColor: "#16A085", tension: 0.25 },
+        { label: "Out", data: days.map(d => outByDay[d]), borderColor: "#E74C3C", backgroundColor: "#E74C3C", tension: 0.25 }
+      ]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { position: "bottom" } },
+      scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+    }
+  });
 }
 
 // ---------- Requests (admin manage) ----------
