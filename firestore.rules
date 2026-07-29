@@ -1,0 +1,65 @@
+rules_version = '2';
+
+// Reference security rules for the Laundroplus Stock app (project lpstock-64b30).
+// Copy into Firebase Console -> Firestore Database -> Rules, or deploy with:
+//   firebase deploy --only firestore:rules
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function myEmail() {
+      return request.auth.token.email;
+    }
+
+    function isAdmin() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/staff/$(myEmail())) &&
+        get(/databases/$(database)/documents/staff/$(myEmail())).data.role == 'admin';
+    }
+
+    // Staff profiles (name + role). Anyone signed in can read (needed to
+    // resolve display names); only admins can write.
+    match /staff/{email} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // Item catalog: readable by any signed-in staff member, writable only
+    // by admins (the Items and Stock In screens).
+    match /items/{itemId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // Ledger of stock movements. Any signed-in staff can create an "out"
+    // entry (supervisor finishing a scan batch); only admins can create
+    // "in" / "issue" / "adjustment" entries. Append-only — no updates/deletes.
+    match /stockTransactions/{txId} {
+      allow read: if signedIn();
+      allow create: if signedIn() &&
+        (isAdmin() || request.resource.data.type == 'out');
+      allow update, delete: if false;
+    }
+
+    // Stock requests: a supervisor can create their own pending request and
+    // read all requests; only admins can update status (issue/reject/partial).
+    match /stockRequests/{reqId} {
+      allow read: if signedIn();
+      allow create: if signedIn() &&
+        request.resource.data.requestedByEmail == myEmail() &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.qtyIssued == 0;
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
+    // Existing QR batch-scan history — unchanged from current behavior.
+    match /batches/{batchId} {
+      allow read, write: if signedIn();
+    }
+  }
+}

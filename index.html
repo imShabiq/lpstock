@@ -9,13 +9,14 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 
 <script type="module">
-  import { initializeApp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js";
+  import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js";
   import {
-    getFirestore, collection, addDoc, getDocs, query, orderBy, serverTimestamp, doc, getDoc
+    getFirestore, collection, addDoc, getDocs, query, orderBy, limit, serverTimestamp,
+    doc, getDoc, setDoc, updateDoc, writeBatch, increment
   } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-firestore.js";
   import {
     getAuth, setPersistence, browserSessionPersistence,
-    signInWithEmailAndPassword, signOut, onAuthStateChanged
+    signInWithEmailAndPassword, signOut, onAuthStateChanged, createUserWithEmailAndPassword
   } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-auth.js";
 
   const firebaseConfig = {
@@ -30,7 +31,10 @@
 
   const firebaseApp = initializeApp(firebaseConfig);
   window.db = getFirestore(firebaseApp);
-  window.firestoreFns = { collection, addDoc, getDocs, query, orderBy, serverTimestamp };
+  window.firestoreFns = {
+    collection, addDoc, getDocs, query, orderBy, limit, serverTimestamp,
+    doc, getDoc, setDoc, updateDoc, writeBatch, increment
+  };
 
   const auth = getAuth(firebaseApp);
   setPersistence(auth, browserSessionPersistence).catch((err) => {
@@ -39,13 +43,29 @@
   window.shopAuth = {
     signIn: (email, password) => signInWithEmailAndPassword(auth, email, password),
     signOut: () => signOut(auth),
-    getStaffName: async (email) => {
+    getStaffProfile: async (email) => {
       try {
         const snap = await getDoc(doc(window.db, "staff", email));
-        return snap.exists() ? (snap.data().name || email) : email;
+        if (snap.exists()) {
+          const d = snap.data();
+          return { name: d.name || email, role: d.role === "admin" ? "admin" : "supervisor" };
+        }
+        return { name: email, role: "supervisor" };
       } catch (err) {
         console.error("Failed to load staff profile:", err);
-        return email;
+        return { name: email, role: "supervisor" };
+      }
+    },
+    // Creates a new Auth login on a throwaway secondary Firebase app instance,
+    // so creating a staff account doesn't sign the current admin out.
+    createStaffLogin: async (email, password) => {
+      const secondaryApp = initializeApp(firebaseConfig, "staff-create-" + Date.now());
+      try {
+        const secondaryAuth = getAuth(secondaryApp);
+        await createUserWithEmailAndPassword(secondaryAuth, email, password);
+        await signOut(secondaryAuth);
+      } finally {
+        await deleteApp(secondaryApp).catch(() => {});
       }
     }
   };
@@ -201,6 +221,45 @@
   }
   .modal-header h2 { font-size: 15px; margin: 0; font-weight: 600; }
   .modal-body { overflow-y: auto; padding: 10px 16px 16px; }
+
+  .tabbar {
+    display: flex; gap: 6px; overflow-x: auto; background: #2C3E50;
+    padding: 0 12px 8px; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+  }
+  .tabbar::-webkit-scrollbar { display: none; }
+  .tab-btn {
+    flex: 0 0 auto; background: transparent; color: #BDC3C7; border: none;
+    padding: 8px 12px; font-size: 13px; font-weight: 600; border-radius: 8px 8px 0 0;
+    cursor: pointer; white-space: nowrap;
+  }
+  .tab-btn.active { background: #ECF0F1; color: #2C3E50; }
+  .tab-panel { display: none; max-width: 480px; margin: 0 auto; }
+  .panel-wrap { padding: 14px 16px 100px; }
+  .panel-header { font-size: 16px; font-weight: 700; margin-bottom: 10px; color: #2C3E50; }
+  .form-card {
+    background: #fff; border: 1px solid #D5DBDB; border-radius: 10px; padding: 14px;
+    margin-bottom: 16px; box-shadow: 0 1px 3px rgba(44,62,80,0.06);
+  }
+  .form-row { margin-bottom: 10px; }
+  .form-row label {
+    display: block; font-size: 12px; color: #7F8C8D; text-transform: uppercase;
+    letter-spacing: 0.4px; margin-bottom: 4px;
+  }
+  .form-row input, .form-row select {
+    width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #D5DBDB;
+    font-size: 14px; font-family: inherit; background: #fff;
+  }
+  .form-msg { font-size: 12px; color: #E74C3C; margin-top: 8px; min-height: 14px; }
+  .status-pill {
+    font-size: 11px; font-weight: 700; color: #fff; padding: 3px 9px; border-radius: 20px;
+    text-transform: capitalize; flex-shrink: 0;
+  }
+  .req-filter-row { display: flex; gap: 6px; overflow-x: auto; margin-bottom: 10px; }
+  .filter-chip {
+    flex: 0 0 auto; background: #fff; border: 1px solid #D5DBDB; color: #7F8C8D;
+    padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; white-space: nowrap;
+  }
+  .filter-chip.active { background: #2C3E50; color: #fff; border-color: #2C3E50; }
 </style>
 </head>
 <body>
@@ -229,9 +288,28 @@
   </div>
   <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
     <button id="lockBtn" style="background:transparent; color:#ECF0F1; border:1px solid #7F8C8D; font-size:12px; font-weight:600; padding:4px 10px; border-radius:6px;">Lock</button>
-    <button id="historyBtn" style="background:transparent; color:#ECF0F1; border:1px solid #7F8C8D; font-size:12px; font-weight:600; padding:4px 10px; border-radius:6px;">History</button>
+    <span class="badge" id="roleBadge" style="background:#95A5A6;">role: ?</span>
     <span class="badge" id="itemCount">0 items</span>
   </div>
+</div>
+
+<div class="tabbar" id="tabBar">
+  <button class="tab-btn active" data-tab="scan" data-roles="admin,supervisor">Scan</button>
+  <button class="tab-btn" data-tab="items" data-roles="admin">Items</button>
+  <button class="tab-btn" data-tab="stockin" data-roles="admin">Stock In</button>
+  <button class="tab-btn" data-tab="requests" data-roles="admin">Requests</button>
+  <button class="tab-btn" data-tab="newrequest" data-roles="admin,supervisor">Request Stock</button>
+  <button class="tab-btn" data-tab="myrequests" data-roles="admin,supervisor">My Requests</button>
+  <button class="tab-btn" data-tab="reports" data-roles="admin">Reports</button>
+  <button class="tab-btn" data-tab="staff" data-roles="admin">Staff</button>
+</div>
+
+<div id="tab-scan" class="tab-panel" style="display:block;">
+
+<div id="scanMainView">
+
+<div style="display:flex; justify-content:flex-end; padding:8px 16px 0; max-width:480px; margin:0 auto;">
+  <button id="viewHistoryBtn" class="btn-secondary" style="font-size:12px; padding:6px 10px;">View History</button>
 </div>
 
 <div class="batch-row">
@@ -241,6 +319,7 @@
     <option value="Washing plant">Washing plant</option>
     <option value="Wardplace">Wardplace</option>
     <option value="Trizen">Trizen</option>
+    <option value="PickMe">PickMe</option>
   </select>
   <input type="text" id="userInput" placeholder="Scanned by (your name)" disabled>
 </div>
@@ -257,7 +336,10 @@
   <button class="btn-secondary" id="switchBtn" style="display:none;">Flip</button>
 </div>
 
-<div class="manual-row">
+<div style="text-align:center; padding:2px 16px 6px; max-width:480px; margin:0 auto;">
+  <button id="manualToggle" style="background:none; border:none; color:#16A085; font-size:12px; font-weight:600; padding:4px; text-decoration:underline;">Enter code manually</button>
+</div>
+<div class="manual-row" id="manualRow" style="display:none;">
   <input type="text" id="manualInput" placeholder="Or type a code manually">
   <button class="btn-secondary" id="manualAdd">Add</button>
 </div>
@@ -277,13 +359,165 @@
   <button class="btn-primary" id="exportBtn">Download Excel</button>
 </div>
 
-<div class="modal-overlay" id="historyModal" style="display:none;">
-  <div class="modal-panel">
-    <div class="modal-header">
-      <h2 id="historyTitle">Batch history</h2>
-      <button class="btn-secondary" id="closeHistoryBtn">Close</button>
+</div> <!-- /scanMainView -->
+
+<div id="scanHistoryView" class="panel-wrap" style="display:none;">
+  <div style="margin-bottom:10px;">
+    <button class="btn-secondary" id="backToScanBtn">&larr; Back to Scan</button>
+  </div>
+  <div class="panel-header" id="historyTitle">Batch history</div>
+  <div id="historyList"></div>
+</div>
+
+</div> <!-- /tab-scan -->
+
+<div id="tab-items" class="tab-panel">
+  <div class="panel-wrap">
+    <div class="panel-header">Item Catalog</div>
+    <div class="form-card">
+      <input type="hidden" id="itemEditId">
+      <div class="form-row"><label>Name</label><input type="text" id="itemNameInput" placeholder="Item name"></div>
+      <div class="form-row"><label>Unit</label><input type="text" id="itemUnitInput" placeholder="pcs / kg / box"></div>
+      <div class="form-row"><label>QR code (optional)</label><input type="text" id="itemCodeInput" placeholder="Scan code for this item"></div>
+      <div class="form-row"><label>Quantity</label><input type="number" id="itemQtyInput" placeholder="0" min="0"></div>
+      <div style="display:flex; gap:8px;">
+        <button class="btn-primary" id="itemSaveBtn" style="flex:1;">Add item</button>
+        <button class="btn-secondary" id="itemCancelBtn" style="display:none;">Cancel</button>
+      </div>
+      <div id="itemFormMsg" class="form-msg"></div>
     </div>
-    <div class="modal-body" id="historyList"></div>
+    <div class="list-header">All items</div>
+    <div id="itemsTableWrap"></div>
+  </div>
+</div>
+
+<div id="tab-stockin" class="tab-panel">
+  <div class="panel-wrap">
+    <div class="panel-header">Stock In</div>
+    <div class="form-card">
+      <div class="form-row"><label>Item</label><select id="stockInItemSelect"><option value="" disabled selected>Select item</option></select></div>
+      <div class="form-row"><label>Quantity received</label><input type="number" id="stockInQtyInput" min="1" placeholder="0"></div>
+      <div class="form-row"><label>Note (optional)</label><input type="text" id="stockInNoteInput" placeholder="Supplier, PO#, etc."></div>
+      <button class="btn-primary" id="stockInSubmitBtn" style="width:100%;">Add stock</button>
+      <div id="stockInMsg" class="form-msg"></div>
+    </div>
+    <div class="list-header">Recent stock in</div>
+    <div id="stockInRecent"></div>
+  </div>
+</div>
+
+<div id="tab-requests" class="tab-panel">
+  <div class="panel-wrap">
+    <div class="panel-header">Stock Requests</div>
+    <div class="req-filter-row" id="reqFilterRow">
+      <button class="filter-chip active" data-status="pending">Pending</button>
+      <button class="filter-chip" data-status="partial">Partial</button>
+      <button class="filter-chip" data-status="issued">Issued</button>
+      <button class="filter-chip" data-status="rejected">Rejected</button>
+      <button class="filter-chip" data-status="all">All</button>
+    </div>
+    <div id="requestsList"></div>
+  </div>
+</div>
+
+<div id="tab-newrequest" class="tab-panel">
+  <div class="panel-wrap">
+    <div class="panel-header">Request Stock</div>
+    <div class="form-card">
+      <div class="form-row"><label>Item</label><select id="reqItemSelect"><option value="" disabled selected>Select item</option></select></div>
+      <div class="form-row"><label>Quantity</label><input type="number" id="reqQtyInput" min="1" placeholder="0"></div>
+      <div class="form-row"><label>Location</label>
+        <select id="reqLocationSelect">
+          <option value="" disabled selected>Select location</option>
+          <option value="Angsana">Angsana</option>
+          <option value="Washing plant">Washing plant</option>
+          <option value="Wardplace">Wardplace</option>
+          <option value="Trizen">Trizen</option>
+          <option value="PickMe">PickMe</option>
+        </select>
+      </div>
+      <div class="form-row"><label>Note (optional)</label><input type="text" id="reqNoteInput"></div>
+      <button class="btn-primary" id="reqSubmitBtn" style="width:100%;">Submit request</button>
+      <div id="reqMsg" class="form-msg"></div>
+    </div>
+  </div>
+</div>
+
+<div id="tab-myrequests" class="tab-panel">
+  <div class="panel-wrap">
+    <div class="panel-header">My Requests</div>
+    <div id="myRequestsList"></div>
+  </div>
+</div>
+
+<div id="tab-reports" class="tab-panel">
+  <div class="panel-wrap">
+    <div class="panel-header">Reports</div>
+    <div class="list-header">Current stock levels</div>
+    <div id="reportStockLevels"></div>
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px;">
+      <div class="list-header" style="margin:0;">Transaction ledger</div>
+      <button class="btn-secondary" id="reportExportBtn">Download Excel</button>
+    </div>
+    <div class="req-filter-row" id="ledgerFilterRow">
+      <button class="filter-chip active" data-type="all">All</button>
+      <button class="filter-chip" data-type="in">In</button>
+      <button class="filter-chip" data-type="out">Out</button>
+      <button class="filter-chip" data-type="issue">Issued</button>
+      <button class="filter-chip" data-type="adjustment">Adjustment</button>
+    </div>
+    <div id="reportLedger"></div>
+  </div>
+</div>
+
+<div id="tab-staff" class="tab-panel">
+  <div class="panel-wrap">
+    <div class="panel-header">Manage Users</div>
+    <div class="form-card">
+      <div class="form-row"><label>Name</label><input type="text" id="newStaffNameInput" placeholder="Full name"></div>
+      <div class="form-row"><label>Email</label><input type="email" id="newStaffEmailInput" placeholder="name@example.com"></div>
+      <div class="form-row"><label>Password</label><input type="text" id="newStaffPasswordInput" placeholder="At least 6 characters"></div>
+      <div class="form-row"><label>Role</label>
+        <select id="newStaffRoleSelect">
+          <option value="supervisor" selected>Supervisor</option>
+          <option value="admin">Admin</option>
+        </select>
+      </div>
+      <button class="btn-primary" id="newStaffSubmitBtn" style="width:100%;">Create user</button>
+      <div id="newStaffMsg" class="form-msg"></div>
+    </div>
+    <div class="list-header">All users</div>
+    <div id="staffList"></div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="issueModal" style="display:none;">
+  <div class="modal-panel" style="border-radius:14px; max-width:340px; margin:0 auto;">
+    <div class="modal-header"><h2>Issue stock</h2><button class="btn-secondary" id="issueCancelBtn">Cancel</button></div>
+    <div class="modal-body">
+      <div class="meta" id="issueContext" style="margin-bottom:10px;"></div>
+      <div class="form-row"><label>Quantity to issue</label><input type="number" id="issueQtyInput" min="1"></div>
+      <button class="btn-primary" id="issueConfirmBtn" style="width:100%;">Confirm issue</button>
+      <div id="issueMsg" class="form-msg"></div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="rejectModal" style="display:none;">
+  <div class="modal-panel" style="border-radius:14px; max-width:340px; margin:0 auto;">
+    <div class="modal-header"><h2>Reject request</h2><button class="btn-secondary" id="rejectCancelBtn">Cancel</button></div>
+    <div class="modal-body">
+      <div class="form-row"><label>Reason (optional)</label><input type="text" id="rejectReasonInput"></div>
+      <button class="btn-danger" id="rejectConfirmBtn" style="width:100%;">Confirm reject</button>
+      <div id="rejectMsg" class="form-msg"></div>
+    </div>
+  </div>
+</div>
+
+<div id="tab-history" class="tab-panel">
+  <div class="panel-wrap">
+    <div class="panel-header" id="historyTitle">Batch history</div>
+    <div id="historyList"></div>
   </div>
 </div>
 
@@ -304,6 +538,11 @@ const STATE_KEY = "lpScannerState";
 const BATCHES_KEY = "lpScannerBatches";
 const LAST_LOCATION_KEY = "lpScannerLastLocation";
 const LAST_USER_KEY = "lpScannerLastUser";
+
+window.currentUser = { email: null, name: null, role: "supervisor" };
+let itemsCache = [];
+let itemsById = {};
+let itemsByCode = {};
 
 function saveState() {
   try {
@@ -373,6 +612,556 @@ async function getAllBatches() {
   const merged = localBatches.concat(cloudBatches.filter(b => !localIds.has(String(b.id))));
   merged.sort((a, b) => new Date(a.endTime) - new Date(b.endTime));
   return merged;
+}
+
+// ---------- Tab navigation ----------
+const TAB_LOADERS = {
+  history: renderBatchList,
+  items: renderItemsTab,
+  stockin: renderStockInTab,
+  requests: renderRequestsTab,
+  newrequest: renderNewRequestTab,
+  myrequests: renderMyRequestsTab,
+  reports: renderReportsTab,
+  staff: renderStaffTab
+};
+
+function showTab(name) {
+  document.querySelectorAll(".tab-panel").forEach(p => p.style.display = "none");
+  const panel = document.getElementById("tab-" + name);
+  if (panel) panel.style.display = (name === "scan") ? "block" : "block";
+  document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  if (TAB_LOADERS[name]) TAB_LOADERS[name]();
+}
+
+function applyRoleVisibility() {
+  const role = window.currentUser.role;
+  document.querySelectorAll(".tab-btn").forEach(btn => {
+    const roles = btn.dataset.roles.split(",");
+    btn.style.display = roles.includes(role) ? "" : "none";
+  });
+  const activeBtn = document.querySelector(".tab-btn.active");
+  if (activeBtn && activeBtn.style.display === "none") showTab("scan");
+}
+
+document.getElementById("tabBar").addEventListener("click", e => {
+  const btn = e.target.closest(".tab-btn");
+  if (!btn || btn.style.display === "none") return;
+  showTab(btn.dataset.tab);
+});
+
+function statusBadge(status) {
+  const map = { pending: "#F39C12", partial: "#2980B9", issued: "#16A085", rejected: "#E74C3C" };
+  return `<span class="status-pill" style="background:${map[status] || "#95A5A6"}">${escapeHtml(status)}</span>`;
+}
+
+function fmtTimestamp(ts) {
+  try { return ts ? new Date(ts.toDate()).toLocaleString() : ""; } catch (err) { return ""; }
+}
+
+// ---------- Items ----------
+async function loadItems() {
+  await window.firebaseReady;
+  const { collection, getDocs } = window.firestoreFns;
+  const snap = await getDocs(collection(window.db, "items"));
+  itemsCache = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  itemsById = {}; itemsByCode = {};
+  itemsCache.forEach(it => { itemsById[it.id] = it; if (it.code) itemsByCode[it.code] = it; });
+  return itemsCache;
+}
+
+function populateItemSelect(selectEl) {
+  const current = selectEl.value;
+  selectEl.innerHTML = '<option value="" disabled selected>Select item</option>' +
+    itemsCache.map(it => `<option value="${escapeHtml(it.id)}">${escapeHtml(it.name)} (${it.qty || 0} ${escapeHtml(it.unit || "")})</option>`).join("");
+  if (current) selectEl.value = current;
+}
+
+function itemRowHtml(it) {
+  return `<div class="ticket" data-item-id="${escapeHtml(it.id)}">
+    <div>
+      <div class="code">${escapeHtml(it.name)}</div>
+      <div class="meta">${escapeHtml(it.unit || "-")}${it.code ? " · code: " + escapeHtml(it.code) : ""}</div>
+    </div>
+    <div class="qty-wrap">
+      <div class="qty">${it.qty || 0}</div>
+      <button class="qty-btn" data-action="edit-item" data-item-id="${escapeHtml(it.id)}" title="Edit">&#9998;</button>
+    </div>
+  </div>`;
+}
+
+async function renderItemsTab() {
+  const wrap = document.getElementById("itemsTableWrap");
+  wrap.innerHTML = '<div class="empty-state">Loading&hellip;</div>';
+  await loadItems();
+  wrap.innerHTML = itemsCache.length ? itemsCache.map(itemRowHtml).join("") : '<div class="empty-state">No items yet &mdash; add one above</div>';
+}
+
+function resetItemForm() {
+  document.getElementById("itemEditId").value = "";
+  document.getElementById("itemNameInput").value = "";
+  document.getElementById("itemUnitInput").value = "";
+  document.getElementById("itemCodeInput").value = "";
+  document.getElementById("itemQtyInput").value = "";
+  document.getElementById("itemSaveBtn").textContent = "Add item";
+  document.getElementById("itemCancelBtn").style.display = "none";
+}
+
+document.getElementById("itemCancelBtn").addEventListener("click", resetItemForm);
+
+document.getElementById("itemsTableWrap").addEventListener("click", e => {
+  const btn = e.target.closest('[data-action="edit-item"]');
+  if (!btn) return;
+  const it = itemsById[btn.dataset.itemId];
+  if (!it) return;
+  document.getElementById("itemEditId").value = it.id;
+  document.getElementById("itemNameInput").value = it.name || "";
+  document.getElementById("itemUnitInput").value = it.unit || "";
+  document.getElementById("itemCodeInput").value = it.code || "";
+  document.getElementById("itemQtyInput").value = it.qty || 0;
+  document.getElementById("itemSaveBtn").textContent = "Save changes";
+  document.getElementById("itemCancelBtn").style.display = "";
+});
+
+document.getElementById("itemSaveBtn").addEventListener("click", async () => {
+  if (window.currentUser.role !== "admin") return;
+  const id = document.getElementById("itemEditId").value;
+  const name = document.getElementById("itemNameInput").value.trim();
+  const unit = document.getElementById("itemUnitInput").value.trim();
+  const code = document.getElementById("itemCodeInput").value.trim();
+  const qty = Math.max(0, Number(document.getElementById("itemQtyInput").value) || 0);
+  const msg = document.getElementById("itemFormMsg");
+  if (!name) { msg.textContent = "Name is required"; return; }
+  const saveBtn = document.getElementById("itemSaveBtn");
+  saveBtn.disabled = true;
+  msg.textContent = "";
+  try {
+    const { collection, addDoc, doc, writeBatch, increment, serverTimestamp } = window.firestoreFns;
+    if (id) {
+      const existing = itemsById[id];
+      const delta = qty - (existing ? (existing.qty || 0) : 0);
+      const wb = writeBatch(window.db);
+      wb.update(doc(window.db, "items", id), { name, unit, code, updatedAt: serverTimestamp(), qty: increment(delta) });
+      if (delta !== 0) {
+        const txRef = doc(collection(window.db, "stockTransactions"));
+        wb.set(txRef, {
+          itemId: id, itemName: name, type: "adjustment", qty: delta, location: null,
+          userEmail: window.currentUser.email, userName: window.currentUser.name,
+          note: "Manual quantity edit", requestId: null, timestamp: serverTimestamp()
+        });
+      }
+      await wb.commit();
+    } else {
+      const ref = await addDoc(collection(window.db, "items"), {
+        name, unit, code, qty, createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+      });
+      if (qty > 0) {
+        await addDoc(collection(window.db, "stockTransactions"), {
+          itemId: ref.id, itemName: name, type: "in", qty, location: null,
+          userEmail: window.currentUser.email, userName: window.currentUser.name,
+          note: "Initial stock", requestId: null, timestamp: serverTimestamp()
+        });
+      }
+    }
+    resetItemForm();
+    await renderItemsTab();
+    msg.textContent = "Saved";
+  } catch (err) {
+    msg.textContent = "Failed to save: " + err.message;
+  } finally {
+    saveBtn.disabled = false;
+  }
+});
+
+// ---------- Stock In ----------
+async function renderStockInTab() {
+  await loadItems();
+  populateItemSelect(document.getElementById("stockInItemSelect"));
+  await renderStockInRecent();
+}
+
+async function renderStockInRecent() {
+  const wrap = document.getElementById("stockInRecent");
+  wrap.innerHTML = '<div class="empty-state">Loading&hellip;</div>';
+  const txs = (await loadTransactions()).filter(t => t.type === "in").slice(0, 20);
+  wrap.innerHTML = txs.length ? txs.map(t => `<div class="ticket">
+    <div><div class="code">${escapeHtml(t.itemName)}</div><div class="meta">${escapeHtml(t.userName || t.userEmail || "")} &middot; ${fmtTimestamp(t.timestamp)}</div></div>
+    <div class="qty">+${t.qty}</div>
+  </div>`).join("") : '<div class="empty-state">No stock-in entries yet</div>';
+}
+
+document.getElementById("stockInSubmitBtn").addEventListener("click", async () => {
+  if (window.currentUser.role !== "admin") return;
+  const itemId = document.getElementById("stockInItemSelect").value;
+  const qty = Number(document.getElementById("stockInQtyInput").value);
+  const note = document.getElementById("stockInNoteInput").value.trim();
+  const msg = document.getElementById("stockInMsg");
+  if (!itemId || !qty || qty <= 0) { msg.textContent = "Select an item and enter a quantity"; return; }
+  const item = itemsById[itemId];
+  const btn = document.getElementById("stockInSubmitBtn");
+  btn.disabled = true;
+  msg.textContent = "";
+  try {
+    const { doc, collection, addDoc, updateDoc, increment, serverTimestamp } = window.firestoreFns;
+    await updateDoc(doc(window.db, "items", itemId), { qty: increment(qty), updatedAt: serverTimestamp() });
+    await addDoc(collection(window.db, "stockTransactions"), {
+      itemId, itemName: item ? item.name : "", type: "in", qty, location: null,
+      userEmail: window.currentUser.email, userName: window.currentUser.name,
+      note: note || null, requestId: null, timestamp: serverTimestamp()
+    });
+    document.getElementById("stockInQtyInput").value = "";
+    document.getElementById("stockInNoteInput").value = "";
+    msg.textContent = "Stock added";
+    await loadItems();
+    populateItemSelect(document.getElementById("stockInItemSelect"));
+    await renderStockInRecent();
+  } catch (err) {
+    msg.textContent = "Failed: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// ---------- Transactions / Requests loading ----------
+async function loadTransactions(max = 300) {
+  await window.firebaseReady;
+  const { collection, getDocs, query, orderBy, limit } = window.firestoreFns;
+  const q = query(collection(window.db, "stockTransactions"), orderBy("timestamp", "desc"), limit(max));
+  const snap = await getDocs(q);
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+}
+
+async function loadRequests(max = 300) {
+  await window.firebaseReady;
+  const { collection, getDocs, query, orderBy, limit } = window.firestoreFns;
+  const q = query(collection(window.db, "stockRequests"), orderBy("createdAt", "desc"), limit(max));
+  const snap = await getDocs(q);
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+}
+
+// ---------- Requests (admin manage) ----------
+let requestsCache = [];
+let requestsFilter = "pending";
+let activeRequestId = null;
+
+function requestCardHtml(r, showActions) {
+  return `<div class="ticket" style="flex-direction:column; align-items:stretch; gap:6px;" data-request-id="${escapeHtml(r.id)}">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <div class="code">${escapeHtml(r.itemName)}</div>
+      ${statusBadge(r.status)}
+    </div>
+    <div class="meta">Requested ${r.qtyRequested} &middot; Issued ${r.qtyIssued || 0} &middot; by ${escapeHtml(r.requestedByName || r.requestedByEmail || "")}${r.location ? " &middot; " + escapeHtml(r.location) : ""}</div>
+    ${r.note ? `<div class="meta">Note: ${escapeHtml(r.note)}</div>` : ""}
+    ${(showActions && (r.status === "pending" || r.status === "partial")) ? `
+    <div style="display:flex; gap:8px;">
+      <button class="btn-primary" style="flex:1;" data-action="issue-request" data-request-id="${escapeHtml(r.id)}">Issue</button>
+      <button class="btn-danger" data-action="reject-request" data-request-id="${escapeHtml(r.id)}">Reject</button>
+    </div>` : ""}
+  </div>`;
+}
+
+async function renderRequestsTab() {
+  const list = document.getElementById("requestsList");
+  list.innerHTML = '<div class="empty-state">Loading&hellip;</div>';
+  await loadItems();
+  requestsCache = await loadRequests();
+  renderFilteredRequests();
+}
+
+function renderFilteredRequests() {
+  const list = document.getElementById("requestsList");
+  const filtered = requestsFilter === "all" ? requestsCache : requestsCache.filter(r => r.status === requestsFilter);
+  list.innerHTML = filtered.length ? filtered.map(r => requestCardHtml(r, true)).join("") : '<div class="empty-state">No requests here</div>';
+}
+
+document.getElementById("reqFilterRow").addEventListener("click", e => {
+  const chip = e.target.closest(".filter-chip");
+  if (!chip) return;
+  requestsFilter = chip.dataset.status;
+  document.querySelectorAll("#reqFilterRow .filter-chip").forEach(c => c.classList.toggle("active", c === chip));
+  renderFilteredRequests();
+});
+
+document.getElementById("requestsList").addEventListener("click", e => {
+  const issueBtn = e.target.closest('[data-action="issue-request"]');
+  const rejectBtn = e.target.closest('[data-action="reject-request"]');
+  if (issueBtn) openIssueModal(issueBtn.dataset.requestId);
+  else if (rejectBtn) openRejectModal(rejectBtn.dataset.requestId);
+});
+
+function openIssueModal(id) {
+  if (window.currentUser.role !== "admin") return;
+  const r = requestsCache.find(x => x.id === id);
+  if (!r) return;
+  activeRequestId = id;
+  const remaining = r.qtyRequested - (r.qtyIssued || 0);
+  const item = itemsById[r.itemId];
+  document.getElementById("issueContext").textContent = `${r.itemName} — remaining ${remaining}, current stock ${item ? item.qty : "?"}`;
+  document.getElementById("issueQtyInput").value = remaining;
+  document.getElementById("issueMsg").textContent = "";
+  document.getElementById("issueModal").style.display = "flex";
+}
+
+document.getElementById("issueCancelBtn").addEventListener("click", () => {
+  document.getElementById("issueModal").style.display = "none";
+});
+
+document.getElementById("issueConfirmBtn").addEventListener("click", async () => {
+  if (window.currentUser.role !== "admin") return;
+  const r = requestsCache.find(x => x.id === activeRequestId);
+  if (!r) return;
+  const qty = Number(document.getElementById("issueQtyInput").value);
+  const msg = document.getElementById("issueMsg");
+  const remaining = r.qtyRequested - (r.qtyIssued || 0);
+  if (!qty || qty <= 0) { msg.textContent = "Enter a valid quantity"; return; }
+  if (qty > remaining) { msg.textContent = `Cannot issue more than remaining (${remaining})`; return; }
+  const btn = document.getElementById("issueConfirmBtn");
+  btn.disabled = true;
+  try {
+    await loadItems();
+    const item = itemsById[r.itemId];
+    if (!item || (item.qty || 0) < qty) { msg.textContent = `Insufficient stock (available: ${item ? item.qty : 0})`; btn.disabled = false; return; }
+    const { doc, collection, writeBatch, increment, serverTimestamp } = window.firestoreFns;
+    const newIssued = (r.qtyIssued || 0) + qty;
+    const newStatus = newIssued >= r.qtyRequested ? "issued" : "partial";
+    const wb = writeBatch(window.db);
+    wb.update(doc(window.db, "items", r.itemId), { qty: increment(-qty), updatedAt: serverTimestamp() });
+    wb.update(doc(window.db, "stockRequests", r.id), { qtyIssued: newIssued, status: newStatus, updatedAt: serverTimestamp(), issuedByEmail: window.currentUser.email });
+    const txRef = doc(collection(window.db, "stockTransactions"));
+    wb.set(txRef, {
+      itemId: r.itemId, itemName: r.itemName, type: "issue", qty, location: r.location || null,
+      userEmail: window.currentUser.email, userName: window.currentUser.name,
+      note: r.note || null, requestId: r.id, timestamp: serverTimestamp()
+    });
+    await wb.commit();
+    document.getElementById("issueModal").style.display = "none";
+    await renderRequestsTab();
+  } catch (err) {
+    msg.textContent = "Failed: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+function openRejectModal(id) {
+  if (window.currentUser.role !== "admin") return;
+  activeRequestId = id;
+  document.getElementById("rejectReasonInput").value = "";
+  document.getElementById("rejectMsg").textContent = "";
+  document.getElementById("rejectModal").style.display = "flex";
+}
+
+document.getElementById("rejectCancelBtn").addEventListener("click", () => {
+  document.getElementById("rejectModal").style.display = "none";
+});
+
+document.getElementById("rejectConfirmBtn").addEventListener("click", async () => {
+  if (window.currentUser.role !== "admin") return;
+  const r = requestsCache.find(x => x.id === activeRequestId);
+  if (!r) return;
+  const reason = document.getElementById("rejectReasonInput").value.trim();
+  const msg = document.getElementById("rejectMsg");
+  try {
+    const { doc, updateDoc, serverTimestamp } = window.firestoreFns;
+    await updateDoc(doc(window.db, "stockRequests", r.id), {
+      status: "rejected", updatedAt: serverTimestamp(),
+      note: reason ? `${r.note ? r.note + " | " : ""}Rejected: ${reason}` : (r.note || null)
+    });
+    document.getElementById("rejectModal").style.display = "none";
+    await renderRequestsTab();
+  } catch (err) {
+    msg.textContent = "Failed: " + err.message;
+  }
+});
+
+// ---------- Request Stock (create) ----------
+async function renderNewRequestTab() {
+  await loadItems();
+  populateItemSelect(document.getElementById("reqItemSelect"));
+}
+
+document.getElementById("reqSubmitBtn").addEventListener("click", async () => {
+  const itemId = document.getElementById("reqItemSelect").value;
+  const qty = Number(document.getElementById("reqQtyInput").value);
+  const location = document.getElementById("reqLocationSelect").value;
+  const note = document.getElementById("reqNoteInput").value.trim();
+  const msg = document.getElementById("reqMsg");
+  if (!itemId || !qty || qty <= 0) { msg.textContent = "Select an item and enter a quantity"; return; }
+  const item = itemsById[itemId];
+  const btn = document.getElementById("reqSubmitBtn");
+  btn.disabled = true;
+  msg.textContent = "";
+  try {
+    const { collection, addDoc, serverTimestamp } = window.firestoreFns;
+    await addDoc(collection(window.db, "stockRequests"), {
+      itemId, itemName: item ? item.name : "", qtyRequested: qty, qtyIssued: 0,
+      location: location || null, note: note || null, status: "pending",
+      requestedByEmail: window.currentUser.email, requestedByName: window.currentUser.name,
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp(), issuedByEmail: null
+    });
+    document.getElementById("reqQtyInput").value = "";
+    document.getElementById("reqNoteInput").value = "";
+    msg.textContent = "Request submitted";
+  } catch (err) {
+    msg.textContent = "Failed: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// ---------- My Requests ----------
+async function renderMyRequestsTab() {
+  const wrap = document.getElementById("myRequestsList");
+  wrap.innerHTML = '<div class="empty-state">Loading&hellip;</div>';
+  const all = await loadRequests();
+  const mine = all.filter(r => r.requestedByEmail === window.currentUser.email);
+  wrap.innerHTML = mine.length ? mine.map(r => requestCardHtml(r, false)).join("") : '<div class="empty-state">You haven\'t submitted any requests yet</div>';
+}
+
+// ---------- Reports ----------
+let ledgerCache = [];
+let ledgerFilter = "all";
+
+function ledgerQtyDisplay(t) {
+  if (t.type === "in") return "+" + t.qty;
+  if (t.type === "out" || t.type === "issue") return "-" + t.qty;
+  return (t.qty > 0 ? "+" : "") + t.qty;
+}
+
+async function renderReportsTab() {
+  await loadItems();
+  const stockWrap = document.getElementById("reportStockLevels");
+  stockWrap.innerHTML = itemsCache.length ? itemsCache.map(it => `<div class="ticket">
+    <div><div class="code">${escapeHtml(it.name)}</div><div class="meta">${escapeHtml(it.unit || "")}${it.code ? " &middot; " + escapeHtml(it.code) : ""}</div></div>
+    <div class="qty">${it.qty || 0}</div>
+  </div>`).join("") : '<div class="empty-state">No items yet</div>';
+
+  const ledgerWrap = document.getElementById("reportLedger");
+  ledgerWrap.innerHTML = '<div class="empty-state">Loading&hellip;</div>';
+  ledgerCache = await loadTransactions();
+  renderFilteredLedger();
+}
+
+function renderFilteredLedger() {
+  const wrap = document.getElementById("reportLedger");
+  const filtered = ledgerFilter === "all" ? ledgerCache : ledgerCache.filter(t => t.type === ledgerFilter);
+  wrap.innerHTML = filtered.length ? filtered.map(t => `<div class="ticket">
+    <div><div class="code">${escapeHtml(t.itemName)}</div><div class="meta">${escapeHtml(t.type)} &middot; ${escapeHtml(t.userName || t.userEmail || "")}${t.location ? " &middot; " + escapeHtml(t.location) : ""} &middot; ${fmtTimestamp(t.timestamp)}</div></div>
+    <div class="qty">${ledgerQtyDisplay(t)}</div>
+  </div>`).join("") : '<div class="empty-state">No transactions</div>';
+}
+
+document.getElementById("ledgerFilterRow").addEventListener("click", e => {
+  const chip = e.target.closest(".filter-chip");
+  if (!chip) return;
+  ledgerFilter = chip.dataset.type;
+  document.querySelectorAll("#ledgerFilterRow .filter-chip").forEach(c => c.classList.toggle("active", c === chip));
+  renderFilteredLedger();
+});
+
+document.getElementById("reportExportBtn").addEventListener("click", () => {
+  if (!ledgerCache.length) return;
+  const rows = ledgerCache.map(t => ({
+    "Date": fmtTimestamp(t.timestamp), "Item": t.itemName, "Type": t.type, "Qty": t.qty,
+    "Location": t.location || "", "User": t.userName || t.userEmail || "", "Note": t.note || ""
+  }));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Ledger");
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  XLSX.writeFile(wb, `stock-ledger-${stamp}.xlsx`);
+});
+
+// ---------- Staff & roles ----------
+async function renderStaffTab() {
+  const wrap = document.getElementById("staffList");
+  wrap.innerHTML = '<div class="empty-state">Loading&hellip;</div>';
+  await window.firebaseReady;
+  const { collection, getDocs } = window.firestoreFns;
+  const snap = await getDocs(collection(window.db, "staff"));
+  const staffDocs = snap.docs.map(d => ({ email: d.id, ...d.data() })).sort((a, b) => (a.name || a.email).localeCompare(b.name || b.email));
+  wrap.innerHTML = staffDocs.length ? staffDocs.map(s => `<div class="ticket">
+    <div><div class="code">${escapeHtml(s.name || s.email)}</div><div class="meta">${escapeHtml(s.email)}</div></div>
+    <select class="staff-role-select" data-email="${escapeHtml(s.email)}" style="padding:6px 8px; border-radius:6px; border:1px solid #D5DBDB; font-family:inherit;">
+      <option value="supervisor" ${(s.role || "supervisor") === "supervisor" ? "selected" : ""}>Supervisor</option>
+      <option value="admin" ${s.role === "admin" ? "selected" : ""}>Admin</option>
+    </select>
+  </div>`).join("") : '<div class="empty-state">No staff records found</div>';
+}
+
+document.getElementById("staffList").addEventListener("change", async e => {
+  const sel = e.target.closest(".staff-role-select");
+  if (!sel) return;
+  if (window.currentUser.role !== "admin") return;
+  const email = sel.dataset.email;
+  const role = sel.value;
+  sel.disabled = true;
+  try {
+    const { doc, setDoc } = window.firestoreFns;
+    await setDoc(doc(window.db, "staff", email), { role }, { merge: true });
+  } catch (err) {
+    alert("Failed to update role: " + err.message);
+  } finally {
+    sel.disabled = false;
+  }
+});
+
+document.getElementById("newStaffSubmitBtn").addEventListener("click", async () => {
+  if (window.currentUser.role !== "admin") return;
+  const name = document.getElementById("newStaffNameInput").value.trim();
+  const email = document.getElementById("newStaffEmailInput").value.trim();
+  const password = document.getElementById("newStaffPasswordInput").value;
+  const role = document.getElementById("newStaffRoleSelect").value;
+  const msg = document.getElementById("newStaffMsg");
+  if (!name || !email) { msg.textContent = "Name and email are required"; return; }
+  if (!password || password.length < 6) { msg.textContent = "Password must be at least 6 characters"; return; }
+  const btn = document.getElementById("newStaffSubmitBtn");
+  btn.disabled = true;
+  msg.textContent = "Creating…";
+  try {
+    await window.shopAuth.createStaffLogin(email, password);
+    const { doc, setDoc } = window.firestoreFns;
+    await setDoc(doc(window.db, "staff", email), { name, role }, { merge: true });
+    document.getElementById("newStaffNameInput").value = "";
+    document.getElementById("newStaffEmailInput").value = "";
+    document.getElementById("newStaffPasswordInput").value = "";
+    document.getElementById("newStaffRoleSelect").value = "supervisor";
+    msg.textContent = `Created login for ${email}`;
+    await renderStaffTab();
+  } catch (err) {
+    msg.textContent = "Failed to create user: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// ---------- Scan -> stock out ----------
+async function applyScanToStock(batch) {
+  try {
+    await window.firebaseReady;
+    await loadItems();
+    const matched = batch.order.filter(code => itemsByCode[code]);
+    if (!matched.length) return `Batch saved. 0 of ${batch.order.length} scanned codes matched catalog items.`;
+    const { doc, collection, writeBatch, increment, serverTimestamp } = window.firestoreFns;
+    const wb = writeBatch(window.db);
+    matched.forEach(code => {
+      const it = itemsByCode[code];
+      const qty = batch.items[code].qty;
+      wb.update(doc(window.db, "items", it.id), { qty: increment(-qty), updatedAt: serverTimestamp() });
+      const txRef = doc(collection(window.db, "stockTransactions"));
+      wb.set(txRef, {
+        itemId: it.id, itemName: it.name, type: "out", qty, location: batch.location,
+        userEmail: window.currentUser.email, userName: window.currentUser.name,
+        note: null, requestId: null, timestamp: serverTimestamp()
+      });
+    });
+    await wb.commit();
+    await loadItems();
+    return `Batch saved. ${matched.length} of ${batch.order.length} scanned codes matched catalog items and updated stock.`;
+  } catch (err) {
+    console.error("Failed to apply scan to stock:", err);
+    return "Batch saved, but updating stock levels failed — check your connection.";
+  }
 }
 
 const video = document.getElementById("video");
@@ -574,12 +1363,15 @@ document.getElementById("manualAdd").addEventListener("click", () => {
 document.getElementById("manualInput").addEventListener("keydown", e => {
   if (e.key === "Enter") document.getElementById("manualAdd").click();
 });
+document.getElementById("manualToggle").addEventListener("click", () => {
+  const row = document.getElementById("manualRow");
+  const showing = row.style.display !== "none";
+  row.style.display = showing ? "none" : "flex";
+  if (!showing) document.getElementById("manualInput").focus();
+});
 
-const historyBtn = document.getElementById("historyBtn");
-const historyModal = document.getElementById("historyModal");
 const historyList = document.getElementById("historyList");
 const historyTitle = document.getElementById("historyTitle");
-const closeHistoryBtn = document.getElementById("closeHistoryBtn");
 
 let batchListCache = [];
 
@@ -656,15 +1448,8 @@ function downloadBatchExcel(batchId) {
   XLSX.writeFile(wb, `laundry-batch-${safeLoc}-${stamp}.xlsx`);
 }
 
-historyBtn.addEventListener("click", () => {
-  historyModal.style.display = "flex";
-  renderBatchList();
-});
-closeHistoryBtn.addEventListener("click", () => {
-  historyModal.style.display = "none";
-});
 
-document.getElementById("clearBtn").addEventListener("click", () => {
+document.getElementById("clearBtn").addEventListener("click", async () => {
   if (order.length === 0) { flashStatus("Nothing scanned yet to finish"); return; }
   if (!confirm(`Finish this batch (${order.length} code(s)) and save it to history?`)) return;
   const batch = {
@@ -681,11 +1466,14 @@ document.getElementById("clearBtn").addEventListener("click", () => {
     localStorage.setItem(LAST_LOCATION_KEY, batch.location);
     localStorage.setItem(LAST_USER_KEY, batch.user);
   } catch (err) { /* ignore */ }
+
+  const stockSummary = await applyScanToStock(batch);
+
   items = {}; order = []; batchLocation = null; batchUser = null; batchStartTime = null;
   lockBatchInputs(false);
   renderList();
   saveState();
-  flashStatus("Batch saved to history");
+  flashStatus(stockSummary || "Batch saved to history");
 });
 
 document.getElementById("exportBtn").addEventListener("click", async () => {
@@ -759,11 +1547,21 @@ window.addEventListener("auth-changed", async (e) => {
     lockScreen.style.display = "none";
     appRoot.style.display = "block";
     if (e.detail.email) {
-      userInput.value = await window.shopAuth.getStaffName(e.detail.email);
+      const profile = await window.shopAuth.getStaffProfile(e.detail.email);
+      window.currentUser = { email: e.detail.email, name: profile.name, role: profile.role };
+      console.log("[lpstock] logged in as", e.detail.email, "-> resolved profile:", profile);
+      userInput.value = profile.name;
+      const roleBadge = document.getElementById("roleBadge");
+      roleBadge.textContent = "role: " + profile.role;
+      roleBadge.style.background = profile.role === "admin" ? "#16A085" : "#95A5A6";
+      applyRoleVisibility();
+      showTab("scan");
+      loadItems();
     }
   } else {
     lockScreen.style.display = "flex";
     appRoot.style.display = "none";
+    window.currentUser = { email: null, name: null, role: "supervisor" };
   }
 });
 
